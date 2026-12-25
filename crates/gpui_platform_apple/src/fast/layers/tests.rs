@@ -40,6 +40,63 @@ fn render_div_fixture(cx: &mut gpui::TestAppContext, build: fn() -> gpui::Div) -
     rounded_clip_tests::render_with(cx, build, |scene, size| harness.render(scene, size))
 }
 
+#[path = "../../../../gpui/src/fast/glass_fixtures.rs"]
+mod glass_tests;
+
+use render_div_fixture as render_glass_div;
+
+fn render_glass(scene: &Scene, side: usize) -> Option<Vec<u8>> {
+    // One device for all of a test's scenes: it draws many.
+    thread_local! {
+        static HARNESS: std::cell::RefCell<Option<Harness>> = std::cell::RefCell::new(Harness::new());
+    }
+    HARNESS.with_borrow_mut(|harness| {
+        let harness = harness.as_mut()?;
+        Some(harness.render(scene, device_size(side as i32, side as i32)))
+    })
+}
+
+/// A layer's drawables cannot be copied from until a frame has glass, and one
+/// made before that is not.
+#[test]
+fn a_window_s_drawables_can_be_copied_from_once_there_is_glass() {
+    let pool = Arc::new(Mutex::new(InstanceBufferPool::default()));
+    let Ok(mut renderer) = MetalRenderer::new(pool, false, false) else {
+        eprintln!("skipped: no Metal device");
+        return;
+    };
+    renderer.update_drawable_size(device_size(64, 64));
+    let layer = renderer.layer.clone().expect("a window's renderer");
+    let drawable = || {
+        use objc2_metal::MTLTexture as _;
+        use objc2_quartz_core::CAMetalDrawable as _;
+        let drawable = layer.nextDrawable().expect("a drawable");
+        drawable.texture().isFramebufferOnly()
+    };
+    let mut scene = Scene::default();
+    scene.finish();
+    for _ in 0..4 {
+        renderer.draw(&scene);
+    }
+    assert!(objc2::rc::autoreleasepool(|_| drawable()));
+    let mut scene = Scene::default();
+    scene.insert_primitive(
+        gpui::glass::Glass {
+            bounds: sp(8., 8., 32., 32.),
+            content_mask: sp(0., 0., 64., 64.),
+            corner_radii: Corners::default(),
+            blur_radius: ScaledPixels(4.),
+            opacity: 1.,
+        }
+        .sprite(),
+    );
+    scene.finish();
+    for _ in 0..4 {
+        renderer.draw(&scene);
+    }
+    assert!(!objc2::rc::autoreleasepool(|_| drawable()));
+}
+
 #[gpui::test]
 fn rounded_overflow_inside_scroll_tiles_matches_direct_pixels(cx: &mut gpui::TestAppContext) {
     let mut harness = Harness::new().expect("rounded clipping regression requires a Metal device");

@@ -1,5 +1,6 @@
 #[path = "fast/frame.rs"]
 mod fast_frame;
+pub(crate) use fast_frame::Pass;
 use crate::metal_atlas::MetalAtlas;
 use anyhow::{Context as _, Result};
 use block2::RcBlock;
@@ -134,6 +135,7 @@ pub struct MetalRenderer {
     /// Whether the last scene drawn to the layer let native views show through it.
     shows_native_views: bool,
     pub(crate) fast_layers: crate::fast::layers::TileCache,
+    pub(crate) fast_glass: crate::fast::glass::GlassState,
     pub(crate) fast_missed_present: crate::fast::missed_present::MissedPresent,
     pub(crate) command_queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     path_tiles_pipeline_state: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
@@ -371,6 +373,7 @@ impl MetalRenderer {
         let depth_test_state = build_depth_stencil_state(&device, false)?;
 
         let command_queue = crate::fast::dynamic_textures::command_queue(&device)?;
+        let fast_glass = crate::fast::glass::GlassState::new(&device, &library)?;
         let supports_shared_storage = cfg!(target_os = "ios") || is_apple_gpu;
         #[expect(
             clippy::arc_with_non_send_sync,
@@ -400,6 +403,7 @@ impl MetalRenderer {
             opaque,
             shows_native_views: false,
             fast_layers: Default::default(),
+            fast_glass,
             fast_missed_present: crate::fast::missed_present::MissedPresent::default(),
             command_queue,
             path_tiles_pipeline_state,
@@ -492,6 +496,7 @@ impl MetalRenderer {
             flush.commit();
             flush.waitUntilCompleted();
         }
+        crate::fast::glass::before_drawable(&layer, scene);
         let Some(drawable) = layer.nextDrawable() else {
             log::error!(
                 "failed to retrieve next drawable, drawable size: {:?}",

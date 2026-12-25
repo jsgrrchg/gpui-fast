@@ -1,5 +1,6 @@
 //! Build-time injection keeps the upstream Metal shader source unchanged.
 //! Path tiles apply clip coverage directly to their straight-alpha output.
+//! Glass's shaders are added too.
 
 pub fn source(source: &str) -> String {
     let mut source = source.to_owned();
@@ -74,6 +75,7 @@ float4 fast_rounded_clip_color(float4 color, float2 position, constant FastRound
 "#;
     let offset = source.find("using namespace metal;").unwrap() + "using namespace metal;".len();
     source.insert_str(offset, helper);
+    source.push_str(include_str!("glass.metal"));
     source
 }
 

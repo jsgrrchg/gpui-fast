@@ -3806,6 +3806,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "gpui_tokio"
+version = "0.3.0"
+dependencies = [
+ "anyhow",
+ "gpui 0.3.0",
+ "gpui_util 0.3.0",
+ "tokio",
+]
+
+[[package]]
 name = "gpui_util"
 version = "0.3.0"
 dependencies = [

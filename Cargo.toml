@@ -12,6 +12,7 @@ members = [
     "crates/gpui_perf",
     "crates/gpui_platform",
     "crates/gpui_shared_string",
+    "crates/gpui_tokio",
     "crates/gpui_util",
     "crates/gpui_platform_web",
     "crates/gpui_renderer_wgpu",

@@ -20,13 +20,17 @@ offered to it. They keep the names they have in
 [Zui](https://github.com/zeronsh/zui), where they come from. Everything else is
 gpui-fast's API, listed in [`docs/upstream-sync.md`](docs/upstream-sync.md).
 
+| What | Where | Why |
+|---|---|---|
+| `gpui_tokio` | `crates/gpui_tokio` | Runs Tokio futures as GPUI tasks. A crate of Zed's that neither GPUI's repository nor gpui-fast has; copied from Zui |
+
 ## Rules
 
 gpui-fast's rules apply ([`docs/upstream-sync.md`](docs/upstream-sync.md)):
 our code goes in `crates/<crate>/src/fast/`, one file per topic, and the
 original files only get hooks. `script/check-upstream` checks it, and an
 exception is justified in `script/upstream-allowlist`. New public API gets a
-row in the list above.
+row in the table above.
 
 The release workflows (`publish.yml` and `release.yml`) belong to gpui-fast.
 Here nothing starts them, and their jobs are skipped outside its repository.

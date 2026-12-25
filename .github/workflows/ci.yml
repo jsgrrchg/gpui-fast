@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # `gpui-terminal` holds this fork's own changes (FORK.md).
+    branches: [main, gpui-terminal]
   pull_request:
 
 concurrency:

@@ -190,6 +190,8 @@ conflict on every sync, and have to be ported into `fast/` by hand.
 
 ### Where our API differs from upstream's
 
+What this fork adds to gpui-fast's API is listed in [`FORK.md`](../FORK.md).
+
 The check cannot see a change to what upstream's public types offer, so the
 few places where gpui-fast's differs from upstream's are listed here. Each is
 forced by what `fast/` keeps; anything not listed here is upstream's API

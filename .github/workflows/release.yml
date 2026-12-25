@@ -1,16 +1,8 @@
 name: Release
 
+# Disabled in this fork, which publishes nothing: see FORK.md.
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/release.yml'
-      - 'release.toml'
-      - 'script/prepare-release.ts'
-      - 'script/publish-release.ts'
-      - 'script/release-common.ts'
-      - 'script/release.test.ts'
-      - 'LICENSE'
-      - 'docs/releasing.md'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -46,6 +38,7 @@ concurrency:
 jobs:
   validate:
     name: Validate (${{ matrix.os }})
+    if: github.repository == 'longbridge/gpui-fast'
     strategy:
       fail-fast: false
       matrix:
@@ -175,5 +168,6 @@ jobs:
   # Not needed by `publish`: see "Runners" above.
   validate-macos:
     name: Validate (macos-latest)
+    if: github.repository == 'longbridge/gpui-fast'
     runs-on: macos-latest
     steps: *validate

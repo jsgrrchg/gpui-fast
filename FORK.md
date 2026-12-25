@@ -1,0 +1,48 @@
+# About this fork
+
+This is [longbridge/gpui-fast](https://github.com/longbridge/gpui-fast) with
+what [gpui-terminal](https://github.com/jsgrrchg/gpui-terminal) needs from it
+and gpui-fast does not offer. It is not published to crates.io: the app depends
+on it by `rev`.
+
+## Branches and tags
+
+- `main` is an exact copy of gpui-fast's `main`. Nothing is committed to it.
+- `gpui-terminal` holds our commits, on top of one of gpui-fast's. It started
+  at `79323c8`. It may be rebased.
+- Every commit the app has pointed at has a tag, `gt-1`, `gt-2` and so on, so
+  it stays reachable after a rebase. A tag never moves.
+
+## What it adds
+
+These are public functions gpui-fast's own rules leave out, so they are not
+offered to it. They keep the names they have in
+[Zui](https://github.com/zeronsh/zui), where they come from. Everything else is
+gpui-fast's API, listed in [`docs/upstream-sync.md`](docs/upstream-sync.md).
+
+## Rules
+
+gpui-fast's rules apply ([`docs/upstream-sync.md`](docs/upstream-sync.md)):
+our code goes in `crates/<crate>/src/fast/`, one file per topic, and the
+original files only get hooks. `script/check-upstream` checks it, and an
+exception is justified in `script/upstream-allowlist`. New public API gets a
+row in the list above.
+
+The release workflows (`publish.yml` and `release.yml`) belong to gpui-fast.
+Here nothing starts them, and their jobs are skipped outside its repository.
+
+## Updating
+
+Update when there is a reason to, not on every release, and in a change of its
+own:
+
+1. `git fetch upstream`, then fast-forward `main` to `upstream/main`.
+2. `git rebase --onto <new base> <old base> gpui-terminal`, where the base is
+   the commit of gpui-fast under ours.
+3. Run `script/check-upstream`, and the tests and clippy that
+   `.github/workflows/ci.yml` runs.
+4. Push with `--force-with-lease`, tag the commit with the next `gt-N`, and
+   push the tag.
+5. In gpui-terminal, point `gpui`, `gpui_platform` and `gpui_tokio` at the new
+   `rev`, and copy any change to `[patch.crates-io]` in this workspace's
+   `Cargo.toml`: Cargo does not inherit patches.

@@ -1,12 +1,13 @@
 name: GPUI Fast crates
+# Disabled in this fork, which publishes nothing: see FORK.md.
 on:
-  push:
-    tags: ["v*"]
+  workflow_dispatch:
 
 permissions: {}
 
 jobs:
   dispatch:
+    if: github.repository == 'longbridge/gpui-fast'
     runs-on: ubuntu-latest
     steps:
       - name: Start GPUI Fast crates in publisher

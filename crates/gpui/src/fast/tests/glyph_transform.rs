@@ -328,3 +328,82 @@ fn glyphs_drawn_from_last_frame_match_glyphs_drawn_from_scratch() {
     assert_eq!(sprites.len(), 2);
     assert!(sprites.iter().all(|sprite| sprite.transformation == other));
 }
+
+/// Paints the glyphs of "AB" one by one, each blurred by `blur` and turned.
+struct Blurred {
+    blur: f32,
+    turn: TransformationMatrix,
+}
+
+impl Render for Blurred {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (blur, turn) = (px(self.blur), self.turn);
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let run = TextRun {
+                    len: 2,
+                    font: window.text_style().font(),
+                    color: crate::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window
+                    .text_system()
+                    .shape_line("AB".into(), px(8.), &[run], None);
+                for run in &line.runs {
+                    for glyph in &run.glyphs {
+                        window
+                            .paint_glyph_blurred(
+                                point(px(20.), px(20.)) + glyph.position,
+                                run.font_id,
+                                glyph.id,
+                                line.font_size,
+                                crate::black(),
+                                turn,
+                                blur,
+                            )
+                            .expect("paint");
+                    }
+                }
+            },
+        )
+        .size_full()
+    }
+}
+
+#[test]
+fn a_glyph_blurred_spreads_about_where_it_is_and_shares_its_tiles() {
+    let turn = turn_about(20., 0.3);
+    let mut cx = glyph_box_context();
+    let window = cx.add_window(|_, _| Blurred { blur: 0., turn });
+    let mut drawn = |blur: f32| {
+        window
+            .update(&mut cx, |view, _, cx| {
+                view.blur = blur;
+                cx.notify();
+            })
+            .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.rendered_frame.scene.monochrome_sprites.clone()
+        })
+        .unwrap()
+    };
+    let sharp = drawn(0.);
+    assert_eq!(sharp.len(), 2);
+    let blurred = drawn(0.5);
+    assert_eq!(blurred.len(), 2);
+    // A deviation of one device pixel, at this scale: three pixels more a side.
+    let spread = ScaledPixels(3.);
+    for (sharp, blurred) in sharp.iter().zip(&blurred) {
+        assert_eq!(blurred.bounds, sharp.bounds.dilate(spread));
+        assert!(blurred.transformation == turn);
+        assert_ne!(blurred.tile.tile_id, sharp.tile.tile_id);
+    }
+    // Too close to be told apart, it is the same tile; further, another.
+    assert_eq!(drawn(0.52)[0].tile, blurred[0].tile);
+    assert_ne!(drawn(0.8)[0].tile, blurred[0].tile);
+    assert_eq!(drawn(0.5)[0].tile, blurred[0].tile);
+}

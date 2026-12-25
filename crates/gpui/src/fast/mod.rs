@@ -27,6 +27,7 @@ pub(crate) mod em_metrics;
 pub mod glass;
 pub(crate) mod glass_blur;
 pub(crate) mod global_id;
+pub(crate) mod glyph_blur;
 pub(crate) mod glyph_transform;
 pub(crate) mod glyphs;
 pub(crate) mod image_evict;

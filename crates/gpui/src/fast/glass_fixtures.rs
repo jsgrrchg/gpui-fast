@@ -234,6 +234,31 @@ fn glass_is_cut_by_its_corners_and_its_mask() {
     });
 }
 
+/// The blur mixes in what is beside the panel past its clip, however many
+/// things are painted there one over the other.
+#[test]
+fn glass_blurs_what_its_clip_leaves_out() {
+    let ground = |scene: &mut Scene| {
+        quad(scene, everywhere(), 0x203040ff);
+        for (inset, color) in [(0., 0xff0000ff), (1., 0x00ff0080), (2., 0xffff00ff)] {
+            quad(scene, rect(20. + inset, 40., 38. - 2. * inset, 80.), color);
+        }
+    };
+    let Some(beneath) = drawn(ground) else {
+        return;
+    };
+    let actual = drawn(|scene| {
+        ground(scene);
+        let mut glass = glass(rect(60., 40., 70., 80.), 6.);
+        glass.content_mask = glass.bounds;
+        scene.insert_primitive(glass.sprite());
+    })
+    .unwrap();
+    assert_glass(&actual, &beneath, 6., 2., |x, y| {
+        within(x, y, 60, 40, 70, 80)
+    });
+}
+
 #[test]
 fn glass_fades_in_over_what_is_beneath_it() {
     let Some(beneath) = drawn(paint_ground) else {

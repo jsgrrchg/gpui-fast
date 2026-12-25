@@ -207,12 +207,12 @@ impl Scene {
         let Some((_, first)) = primitives.first() else {
             return;
         };
-        let mut bounds = first.clipped_bounds();
+        let mut bounds = crate::fast::glass::order_bounds(first); // fast: glass reads past its clip
         let mut max_kind = PrimitiveKind::Shadow;
         let mut max_shared_kind = PrimitiveKind::NativeView;
         for (_, primitive) in &primitives {
             let kind = primitive.kind();
-            bounds = bounds.join(&primitive.clipped_bounds());
+            bounds = bounds.join(&crate::fast::glass::order_bounds(primitive));
             max_kind = max_kind.max(kind);
             max_shared_kind = max_shared_kind.min(kind.max_shared_kind());
         }
@@ -235,7 +235,7 @@ impl Scene {
 
     /// Returns whether the primitive was kept, rather than clipped away.
     fn try_insert_primitive(&mut self, mut primitive: Primitive) -> bool {
-        let clipped_bounds = primitive.clipped_bounds();
+        let clipped_bounds = crate::fast::glass::order_bounds(&primitive); // fast: glass reads past its clip
         if clipped_bounds.is_empty() {
             return false;
         }

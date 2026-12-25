@@ -846,7 +846,7 @@ pub(crate) fn replay_flat_layer(
         match operation {
             PaintOperation::Primitive(Primitive::NativeView(_)) => return None,
             PaintOperation::Primitive(primitive) => {
-                let bounds = primitive.clipped_bounds();
+                let bounds = crate::fast::glass::order_bounds(primitive);
                 if bounds.is_empty() {
                     clipped_away.push(index);
                 } else {

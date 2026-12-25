@@ -15,8 +15,9 @@
 //!   blur mixes into the panel. A primitive takes its place in the drawing
 //!   order from what its bounds overlap, so everything painted before the
 //!   panel that shows through it is drawn before it, also what lies beside
-//!   it. A panel painted over another one's surroundings, or over another
-//!   one, blurs it as drawn.
+//!   it, or past what the panel is clipped to ([`order_bounds`]). A panel
+//!   painted over another one's surroundings, or over another one, blurs it
+//!   as drawn.
 //! - The renderers draw a scene's opaque rectangles before the rest of it,
 //!   front to back. They do so between one panel and the next, not to blur
 //!   what is painted later.
@@ -31,7 +32,7 @@ pub use crate::fast::glass_blur::{
 };
 use crate::{
     AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, Corners, DevicePixels, Pixels,
-    PolychromeSprite, ScaledPixels, TileId, Window, point, size,
+    PolychromeSprite, ScaledPixels, TileId, Window, point, scene::Primitive, size,
 };
 
 /// The texture that stands for glass, after those of the scroll layers and
@@ -105,6 +106,21 @@ impl Glass {
 /// Whether the sprites of `texture` are glass.
 pub fn is_glass_texture(texture: AtlasTextureId) -> bool {
     texture == GLASS_TEXTURE
+}
+
+/// What `primitive` takes its place in the drawing order by: what it draws,
+/// and for glass what it reads too, which its content mask does not clip.
+#[inline]
+pub(crate) fn order_bounds(primitive: &Primitive) -> Bounds<ScaledPixels> {
+    let clipped = primitive.clipped_bounds();
+    match primitive {
+        Primitive::PolychromeSprite(sprite)
+            if is_glass_texture(sprite.tile.texture_id) && !clipped.is_empty() =>
+        {
+            sprite.bounds
+        }
+        _ => clipped,
+    }
 }
 
 /// How far around a pixel a gaussian of `blur_radius` reaches.

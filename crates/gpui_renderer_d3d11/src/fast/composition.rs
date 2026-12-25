@@ -91,6 +91,8 @@ struct PortalState {
     hidden_effect: IDCompositionEffectGroup,
     bounds: Cell<Bounds<DevicePixels>>,
     parent_origin: Cell<Point<DevicePixels>>,
+    /// Where the content starts from the surface's origin.
+    content_origin: Cell<Point<DevicePixels>>,
     visible: Cell<bool>,
     compositor_recreated_callback: RefCell<Option<Rc<dyn Fn(Box<dyn Any>) -> Result<()>>>>,
 }
@@ -259,6 +261,9 @@ fn draw(
             renderer.render(surface_scene, clear_color(background_appearance))?;
             continue;
         }
+        // Glass on a surface above the base one shows it, blurred.
+        let resources = renderer.resources.as_ref().context("resources missing")?;
+        renderer.fast_frame.glass.beneath = resources.render_target.clone();
         // `render` draws into the window's render target view, which paths
         // also bind again after their intermediate pass; lend it the
         // surface's view for the draw.
@@ -268,6 +273,7 @@ fn draw(
             clear_color(WindowBackgroundAppearance::Transparent),
         );
         swap_render_target(renderer, layer.surface)?;
+        renderer.fast_frame.glass.beneath = None;
         drawn?;
     }
 
@@ -492,6 +498,7 @@ impl PortalState {
             hidden_effect,
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),
+            content_origin: Cell::new(Point::default()),
             visible: Cell::new(true),
             compositor_recreated_callback: RefCell::new(None),
         })
@@ -501,28 +508,39 @@ impl PortalState {
     /// and shown as the old one was.
     fn rebind(state: &mut Self, comp_device: &IDCompositionDevice) -> Result<()> {
         let bounds = state.bounds.get();
-        let parent_origin = state.parent_origin.get();
         let visible = state.visible.get();
         let compositor_recreated_callback = state.compositor_recreated_callback.borrow().clone();
         let replacement = Self::new(comp_device)?;
-        let x = (bounds.origin.x - parent_origin.x).0 as f32;
-        let y = (bounds.origin.y - parent_origin.y).0 as f32;
-        let width = bounds.size.width.0.max(0) as f32;
-        let height = bounds.size.height.0.max(0) as f32;
-        unsafe {
-            replacement.visual.SetOffsetX2(x)?;
-            replacement.visual.SetOffsetY2(y)?;
-            replacement.clip.SetLeft2(0.0)?;
-            replacement.clip.SetTop2(0.0)?;
-            replacement.clip.SetRight2(width)?;
-            replacement.clip.SetBottom2(height)?;
-        }
+        replacement.parent_origin.set(state.parent_origin.get());
+        replacement.content_origin.set(state.content_origin.get());
+        replacement.place(bounds)?;
         replacement.show(visible)?;
         replacement.bounds.set(bounds);
-        replacement.parent_origin.set(parent_origin);
         replacement.visible.set(visible);
         *replacement.compositor_recreated_callback.borrow_mut() = compositor_recreated_callback;
         *state = replacement;
+        Ok(())
+    }
+
+    /// Puts the visual where its content starts, clipped to `bounds`, for the
+    /// next commit.
+    fn place(&self, bounds: Bounds<DevicePixels>) -> Result<()> {
+        let parent_origin = self.parent_origin.get();
+        let content = self.content_origin.get();
+        let x = (bounds.origin.x - parent_origin.x + content.x).0 as f32;
+        let y = (bounds.origin.y - parent_origin.y + content.y).0 as f32;
+        // The clip moves with the visual.
+        let (left, top) = (-content.x.0 as f32, -content.y.0 as f32);
+        let width = bounds.size.width.0.max(0) as f32;
+        let height = bounds.size.height.0.max(0) as f32;
+        unsafe {
+            self.visual.SetOffsetX2(x)?;
+            self.visual.SetOffsetY2(y)?;
+            self.clip.SetLeft2(left)?;
+            self.clip.SetTop2(top)?;
+            self.clip.SetRight2(left + width)?;
+            self.clip.SetBottom2(top + height)?;
+        }
         Ok(())
     }
 
@@ -543,20 +561,8 @@ impl PortalState {
 impl PlatformSurfaceAttachment for Portal {
     fn set_bounds(&self, bounds: Bounds<DevicePixels>) -> Result<()> {
         let state = self.state.borrow();
-        let parent_origin = state.parent_origin.get();
-        let x = (bounds.origin.x - parent_origin.x).0 as f32;
-        let y = (bounds.origin.y - parent_origin.y).0 as f32;
-        let width = bounds.size.width.0.max(0) as f32;
-        let height = bounds.size.height.0.max(0) as f32;
-        unsafe {
-            state.visual.SetOffsetX2(x)?;
-            state.visual.SetOffsetY2(y)?;
-            state.clip.SetLeft2(0.0)?;
-            state.clip.SetTop2(0.0)?;
-            state.clip.SetRight2(width)?;
-            state.clip.SetBottom2(height)?;
-            state.comp_device.Commit()?;
-        }
+        state.place(bounds)?;
+        unsafe { state.comp_device.Commit()? };
         state.bounds.set(bounds);
         Ok(())
     }
@@ -569,6 +575,17 @@ impl PlatformSurfaceAttachment for Portal {
         let bounds = {
             let state = self.state.borrow();
             state.parent_origin.set(origin);
+            state.bounds.get()
+        };
+        self.set_bounds(bounds)
+    }
+
+    fn set_content_origin(&self, origin: Point<DevicePixels>) -> Result<()> {
+        let bounds = {
+            let state = self.state.borrow();
+            if state.content_origin.replace(origin) == origin {
+                return Ok(());
+            }
             state.bounds.get()
         };
         self.set_bounds(bounds)
@@ -659,7 +676,7 @@ impl OverlayResources {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
-    use gpui::PlatformSurfaceAttachment;
+    use gpui::{Bounds, DevicePixels, PlatformSurfaceAttachment, point, size};
     use windows::{
         Win32::{
             Foundation::HMODULE,
@@ -739,5 +756,25 @@ mod tests {
         assert!(portal.state.borrow().visible.get());
         PortalState::rebind(&mut portal.state.borrow_mut(), &lost).unwrap();
         assert!(portal.state.borrow().visible.get());
+    }
+
+    #[test]
+    fn content_starting_before_its_surface_stays_clipped_to_it() {
+        let (Some(lost), Some(recreated)) = (comp_device(), comp_device()) else {
+            eprintln!("skipped: no Direct3D device for DirectComposition");
+            return;
+        };
+        let portal = Portal {
+            state: Rc::new(RefCell::new(PortalState::new(&lost).unwrap())),
+        };
+        let at = |x, y| point(DevicePixels(x), DevicePixels(y));
+        let bounds = Bounds::new(at(40, 60), size(DevicePixels(300), DevicePixels(200)));
+        portal.set_bounds(bounds).unwrap();
+        portal.set_content_origin(at(0, -25)).unwrap();
+        assert_eq!(portal.state.borrow().bounds.get(), bounds);
+        PortalState::rebind(&mut portal.state.borrow_mut(), &recreated).unwrap();
+        let state = portal.state.borrow();
+        assert_eq!(state.bounds.get(), bounds);
+        assert_eq!(state.content_origin.get(), at(0, -25));
     }
 }

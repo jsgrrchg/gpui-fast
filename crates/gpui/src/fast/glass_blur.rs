@@ -229,6 +229,19 @@ pub fn quads_before_glass(scene: &Scene) -> Vec<u32> {
     stops
 }
 
+/// The panels of glass drawing `scene` draws, in no order: also those in a
+/// rounded clip within it.
+pub fn panels_in(scene: &Scene) -> Vec<Glass> {
+    let sprites = scene.polychrome_sprites.iter();
+    sprites
+        .flat_map(|sprite| match Glass::of(sprite) {
+            Some(glass) => vec![glass],
+            None => crate::fast::rounded_clip_scene::content(scene, sprite.tile.texture_id)
+                .map_or_else(Vec::new, panels_in),
+        })
+        .collect()
+}
+
 /// How many panels of glass drawing `scene` draws.
 fn panels(scene: &Scene) -> usize {
     let sprites = scene.polychrome_sprites.iter();

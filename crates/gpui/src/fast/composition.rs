@@ -349,6 +349,19 @@ pub trait PlatformSurfaceAttachment {
     fn input_forwarding(&self) -> bool {
         false
     }
+    /// Lets pointer input through to the GPUI content behind the surface,
+    /// which goes on showing: while something is dragged over it, say, for
+    /// what is behind it to take the drop. Draw the window again after.
+    fn set_input_passthrough(&self, _passthrough: bool) -> Result<()> {
+        Ok(())
+    }
+    /// Places what the surface shows at `origin` from the surface's own, in
+    /// device pixels: negative while its bounds cover only a part of it that
+    /// starts further in. For a surface whose content GPUI places, as a
+    /// DirectComposition visual is; a native view is placed by its embedder.
+    fn set_content_origin(&self, _origin: Point<DevicePixels>) -> Result<()> {
+        bail!("place the native view within the surface's instead")
+    }
     /// Returns the platform attachment object: an `NSView` pointer as `usize`
     /// on macOS, an `IDCompositionVisual` as `windows::core::IUnknown` on
     /// Windows, a `raw_window_handle::RawWindowHandle` on Linux.
@@ -830,6 +843,7 @@ struct ManagedPlatformSurface {
     geometry_dirty: Rc<Cell<bool>>,
     visible: Rc<Cell<bool>>,
     input_forwarding: Cell<bool>,
+    input_passthrough: Cell<bool>,
     prepainting: Rc<Cell<Option<Host>>>,
     placements: Rc<Cell<u64>>,
     /// The surface its host was last prepainted on.
@@ -849,6 +863,7 @@ impl ManagedPlatformSurface {
             geometry_dirty: state.geometry_dirty.clone(),
             visible: Rc::new(Cell::new(true)),
             input_forwarding: Cell::new(false),
+            input_passthrough: Cell::new(false),
             prepainting: state.prepainting.clone(),
             placements: state.placements.clone(),
             host: Cell::new(Host::Base),
@@ -909,6 +924,18 @@ impl PlatformSurfaceAttachment for ManagedPlatformSurface {
 
     fn input_forwarding(&self) -> bool {
         self.input_forwarding.get() && self.visible.get()
+    }
+
+    fn set_input_passthrough(&self, passthrough: bool) -> Result<()> {
+        if self.input_passthrough.get() != passthrough {
+            self.platform_surface.set_input_passthrough(passthrough)?;
+            self.input_passthrough.set(passthrough);
+        }
+        Ok(())
+    }
+
+    fn set_content_origin(&self, origin: Point<DevicePixels>) -> Result<()> {
+        self.platform_surface.set_content_origin(origin)
     }
 
     fn platform_handle(&self) -> Result<Box<dyn Any>> {
@@ -1578,7 +1605,7 @@ fn input_bounds(
     let mut current = Some(surface);
     while let Some(id) = current {
         state.tree.kind(id).ok()?;
-        if state.visible.get(&id).is_some_and(|visible| !visible.get()) {
+        if !takes_input_itself(state, id) {
             return None;
         }
         if let Some(native) = state.platform_surfaces.get(&id) {
@@ -1589,10 +1616,17 @@ fn input_bounds(
     (!bounds.is_empty()).then_some(bounds)
 }
 
-fn visible_surface(state: &WindowCompositionState, surface: CompositionSurfaceId) -> bool {
+/// Whether `surface` shows and does not let input through, whatever it is in.
+fn takes_input_itself(state: &WindowCompositionState, surface: CompositionSurfaceId) -> bool {
+    let hidden = state.visible.get(&surface).is_some_and(|v| !v.get());
+    let native = state.platform_surfaces.get(&surface);
+    !hidden && !native.is_some_and(|native| native.input_passthrough.get())
+}
+
+fn takes_input(state: &WindowCompositionState, surface: CompositionSurfaceId) -> bool {
     let mut current = Some(surface);
     while let Some(id) = current {
-        if state.tree.kind(id).is_err() || state.visible.get(&id).is_some_and(|v| !v.get()) {
+        if state.tree.kind(id).is_err() || !takes_input_itself(state, id) {
             return false;
         }
         current = state.tree.parent(id).ok().flatten();
@@ -1606,16 +1640,13 @@ fn native_target(window: &Window, scroll: bool) -> Option<CompositionSurfaceId> 
         return None;
     }
     if !scroll {
-        if let Some(captured) = state
-            .pointer_capture
-            .filter(|id| visible_surface(&state, *id))
-        {
+        if let Some(captured) = state.pointer_capture.filter(|id| takes_input(&state, *id)) {
             return Some(captured);
         }
     }
     let point = window.mouse_position;
     for surface in state.input_order.iter().rev().copied() {
-        if !visible_surface(&state, surface) {
+        if !takes_input(&state, surface) {
             continue;
         }
         if let Some(native) = state.platform_surfaces.get(&surface) {
@@ -1653,7 +1684,7 @@ fn native_mouse(window: &Window, event: &dyn Any) -> bool {
         let state = window.fast_composition.0.borrow();
         return state
             .pointer_capture
-            .is_some_and(|id| visible_surface(&state, id));
+            .is_some_and(|id| takes_input(&state, id));
     }
     if event
         .downcast_ref::<MouseMoveEvent>()
@@ -1683,7 +1714,7 @@ pub(crate) fn event_target(window: &Window, event: &PlatformInput) -> Option<Com
     if !scroll {
         let state = window.fast_composition.0.borrow();
         if let Some(captured) = state.pointer_capture {
-            return visible_surface(&state, captured).then_some(captured);
+            return takes_input(&state, captured).then_some(captured);
         }
     }
     if window.captured_hitbox.is_some() || matches!(event, PlatformInput::MouseUp(_)) {
@@ -1721,7 +1752,7 @@ pub(crate) fn dispatch_native(
     if !pointer || !window.fast_composition.0.borrow().enabled {
         return;
     }
-    let target = target.filter(|id| visible_surface(&window.fast_composition.0.borrow(), *id));
+    let target = target.filter(|id| takes_input(&window.fast_composition.0.borrow(), *id));
     let (handler, leave) = {
         let mut state = window.fast_composition.0.borrow_mut();
         let leave = if matches!(
@@ -2560,6 +2591,55 @@ pub(crate) mod tests {
                     child: self.button.clone().into_any_element(),
                 }))
         }
+    }
+
+    /// A native surface keeps what is behind it from the pointer, and lets it
+    /// through while asked to, showing on.
+    #[crate::test]
+    fn a_surface_lets_the_pointer_through_while_asked_to(cx: &mut TestAppContext) {
+        struct Behind(Rc<dyn PlatformSurfaceAttachment>);
+        impl Render for Behind {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .size_full()
+                    .cursor(crate::CursorStyle::PointingHand)
+                    .child(native_host(self.0.clone()))
+            }
+        }
+        let mut native = None;
+        let window = cx.add_window(|window, _| {
+            let mut state = window.fast_composition.0.borrow_mut();
+            state.enabled = true;
+            let overlay = state.overlay_surface;
+            let id = state
+                .tree
+                .insert(CompositionSurfaceKind::Native, None)
+                .unwrap();
+            state.tree.place_below(id, overlay).unwrap();
+            let surface = Rc::new(ManagedPlatformSurface::new(test_platform_surface(), &state));
+            state.platform_surfaces.insert(id, surface.clone());
+            state.input_order = state.tree.flattened();
+            native = Some(surface.clone());
+            Behind(surface)
+        });
+        let native = native.unwrap();
+        let hit = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                super::hit_test(&window.rendered_frame, crate::point(px(10.), px(10.)))
+                    .unwrap()
+                    .ids
+                    .len()
+            })
+            .unwrap()
+        };
+        assert_eq!(hit(cx), 0, "the native surface takes it");
+        native.set_input_passthrough(true).unwrap();
+        assert_eq!(hit(cx), 1, "what is behind does");
+        assert!(native.visible.get(), "and it shows on");
+        native.set_input_passthrough(false).unwrap();
+        assert_eq!(hit(cx), 0);
     }
 
     /// A view on the overlay surface, built again on its own inside a view

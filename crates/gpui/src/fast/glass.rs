@@ -28,7 +28,7 @@
 //!   tiles are sprites drawn before it.
 
 pub use crate::fast::glass_blur::{
-    GlassBlur, GlassPanel, GlassPass, GlassTextures, GlassUse, quads_before_glass,
+    GlassBlur, GlassPanel, GlassPass, GlassTextures, GlassUse, panels_in, quads_before_glass,
 };
 use crate::{
     AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, Corners, DevicePixels, Pixels,

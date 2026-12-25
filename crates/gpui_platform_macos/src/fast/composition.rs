@@ -40,6 +40,9 @@ use parking_lot::Mutex;
 #[path = "composition_capture.rs"]
 mod capture;
 
+#[path = "backdrop.rs"]
+mod backdrop;
+
 use capture::{
     PointerCapture, PointerOwner, PointerPhase, PointerRoute, lost_releases, route_pointer_event,
 };
@@ -57,6 +60,9 @@ use crate::{
 /// pointer.
 const OVERLAY_INPUT_IVAR: &CStr = c"overlayInputRegions";
 const NATIVE_INPUT_IVAR: &CStr = c"compositionInputActive";
+/// The ivar of a `GPUINativeSurfaceView` saying whether the pointer goes
+/// through it (see [`MacNativeSurface`]).
+const PASSTHROUGH_IVAR: &CStr = c"inputPassthrough";
 
 /// An Objective-C object pointer, as AppKit hands them to us.
 type Id = *mut AnyObject;
@@ -64,6 +70,9 @@ const NIL: Id = ptr::null_mut();
 
 /// The `GPUIOverlayView` class, registered by [`build_overlay_view_class`].
 static OVERLAY_VIEW_CLASS: AtomicPtr<AnyClass> = AtomicPtr::new(ptr::null_mut());
+
+/// The `GPUINativeSurfaceView` class, registered with it.
+static NATIVE_SURFACE_VIEW_CLASS: AtomicPtr<AnyClass> = AtomicPtr::new(ptr::null_mut());
 
 /// A window's composition state: which surface the window's own view draws,
 /// and the views and renderers of its other GPUI surfaces.
@@ -146,6 +155,8 @@ struct MacGpuiSurface {
     renderer: renderer::Renderer,
     /// Prepared GPUI hitboxes, shared with the overlay view on the UI thread.
     input_regions: Rc<RefCell<Vec<gpui::Hitbox>>>,
+    /// The views blurring what is beneath its glass.
+    backdrops: backdrop::Backdrops,
 }
 
 /// Registers the `GPUIOverlayView` class, with the window's other classes.
@@ -184,6 +195,36 @@ pub(crate) unsafe fn build_overlay_view_class() {
         AnyClass::get(c"GPUIOverlayView").map_or(ptr::null(), |class| class)
     };
     OVERLAY_VIEW_CLASS.store(class.cast_mut(), Ordering::Release);
+    unsafe {
+        build_native_surface_view_class();
+        backdrop::build_view_class();
+    }
+}
+
+unsafe fn build_native_surface_view_class() {
+    let class = if let Some(mut decl) = ClassBuilder::new(c"GPUINativeSurfaceView", class!(NSView))
+    {
+        decl.add_ivar::<Bool>(PASSTHROUGH_IVAR);
+        unsafe {
+            decl.add_method(
+                sel!(hitTest:),
+                native_surface_hit_test as extern "C" fn(_, Sel, NSPoint) -> Id,
+            );
+        }
+        decl.register()
+    } else {
+        AnyClass::get(c"GPUINativeSurfaceView").map_or(ptr::null(), |class| class)
+    };
+    NATIVE_SURFACE_VIEW_CLASS.store(class.cast_mut(), Ordering::Release);
+}
+
+/// The view of a surface that lets the pointer through is not found, nor is
+/// anything in it, by AppKit or by [`native_at`].
+extern "C" fn native_surface_hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> Id {
+    if unsafe { *ivar(this, PASSTHROUGH_IVAR).load::<Bool>(this) }.as_bool() {
+        return NIL;
+    }
+    unsafe { msg_send![super(this, class!(NSView)), hitTest: point] }
 }
 
 extern "C" fn overlay_hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> Id {
@@ -851,6 +892,7 @@ fn draw_surfaces(window_state: &Rc<Mutex<MacWindowState>>, scene: ComposedScene<
         return;
     };
     let whole_scene = whole_scene_layer(scene.scene(), scene.layers());
+    let (window_height, scale_factor) = (state.content_size().height, state.scale_factor());
     for (layer_index, layer) in scene.layers().iter().enumerate() {
         let replayed_scene;
         let surface_scene = match whole_scene {
@@ -881,6 +923,9 @@ fn draw_surfaces(window_state: &Rc<Mutex<MacWindowState>>, scene: ComposedScene<
                 regions.extend(hitboxes.iter().cloned());
                 moved
             };
+            let view = surface.view.as_ptr();
+            let backdrops = &mut surface.backdrops;
+            unsafe { backdrops.follow(surface_scene, view, window_height, scale_factor) };
             surface.renderer.draw(surface_scene);
             let composition = &mut state.fast_composition;
             composition.cursor_views_moved |= moved && !composition.cursor_views.is_empty();
@@ -935,7 +980,11 @@ pub(crate) fn create_native_surface(
     let parent = state.native_view;
 
     unsafe {
-        let view: Id = msg_send![class!(NSView), alloc];
+        let class = NATIVE_SURFACE_VIEW_CLASS
+            .load(Ordering::Acquire)
+            .cast_const();
+        anyhow::ensure!(!class.is_null(), "GPUINativeSurfaceView is not registered");
+        let view: Id = msg_send![class, alloc];
         let view: Id = msg_send![
             view,
             initWithFrame: NSRect::new(NSPoint::new(0., 0.), NSSize::new(0., 0.))
@@ -1000,8 +1049,9 @@ fn order_surfaces(
         .copied()
         .collect::<Vec<_>>();
     for id in removed_surfaces {
-        if let Some(surface) = lock.fast_composition.gpui_surfaces.remove(&id) {
+        if let Some(mut surface) = lock.fast_composition.gpui_surfaces.remove(&id) {
             unsafe {
+                surface.backdrops.remove();
                 let _: () = msg_send![surface.view.as_ptr(), removeFromSuperview];
             }
         }
@@ -1072,6 +1122,9 @@ fn order_surfaces(
             }
             for (_, view, parent) in &view_order {
                 let _: () = msg_send![*parent as Id, addSubview: *view as Id];
+            }
+            for surface in lock.fast_composition.gpui_surfaces.values() {
+                surface.backdrops.place_below(surface.view.as_ptr());
             }
             lock.fast_composition.native_views = Rc::new(
                 view_order
@@ -1202,6 +1255,7 @@ unsafe fn create_gpui_surface(
         view: NonNull::new(view).context("GPUI composition view is null")?,
         renderer,
         input_regions,
+        backdrops: backdrop::Backdrops::default(),
     })
 }
 
@@ -1363,6 +1417,21 @@ impl PlatformSurfaceAttachment for MacNativeSurface {
     fn set_visible(&self, visible: bool) -> Result<()> {
         unsafe {
             let _: () = msg_send![self.view.as_ptr(), setHidden: Bool::new(!visible)];
+        }
+        Ok(())
+    }
+
+    fn set_input_passthrough(&self, passthrough: bool) -> Result<()> {
+        unsafe {
+            let view = self.view.as_ref();
+            ivar(view, PASSTHROUGH_IVAR)
+                .load_ptr::<Bool>(view)
+                .write(Bool::new(passthrough));
+        }
+        // What is under a still pointer changed, which may set its cursor.
+        if let Some(window_state) = self.window_state.upgrade() {
+            let composition = &mut window_state.lock().fast_composition;
+            composition.cursor_views_moved = !composition.cursor_views.is_empty();
         }
         Ok(())
     }

@@ -6,6 +6,12 @@
 //! large a side for a wide blur; and the blurred copy is put within the panel
 //! before anything else is drawn, with nothing in the depth buffer.
 //!
+//! In a window of several surfaces (`fast::composition`), what a surface above
+//! the base one paints is laid over the base one's frame before it is blurred:
+//! a menu over a native view, on a surface of its own, blurs the window beneath
+//! it as it would with no native view there. The native view's own pixels are
+//! not within reach.
+//!
 //! A frame without glass is drawn as if this were not here. One with it is
 //! always drawn whole and in full: what a later rectangle hides still shows
 //! through the glass between them (`fast::occlusion`), and a change reaches
@@ -22,15 +28,16 @@ use windows::Win32::{
         Direct3D11::{
             D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
             D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_DESC, D3D11_BLEND_INV_BLEND_FACTOR,
-            D3D11_BLEND_OP_ADD, D3D11_BOX, D3D11_BUFFER_DESC, D3D11_CLEAR_DEPTH,
-            D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE,
-            D3D11_CULL_NONE, D3D11_DEPTH_STENCIL_DESC, D3D11_FILL_SOLID,
-            D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE,
-            D3D11_RASTERIZER_DESC, D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
-            D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
-            ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device,
-            ID3D11DeviceContext, ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView,
-            ID3D11SamplerState, ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
+            D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BOX,
+            D3D11_BUFFER_DESC, D3D11_CLEAR_DEPTH, D3D11_COLOR_WRITE_ENABLE_ALL,
+            D3D11_COMPARISON_NEVER, D3D11_CPU_ACCESS_WRITE, D3D11_CULL_NONE,
+            D3D11_DEPTH_STENCIL_DESC, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
+            D3D11_MAP_WRITE_DISCARD, D3D11_MAPPED_SUBRESOURCE, D3D11_RASTERIZER_DESC,
+            D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC,
+            D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState,
+            ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
+            ID3D11PixelShader, ID3D11RasterizerState, ID3D11RenderTargetView, ID3D11SamplerState,
+            ID3D11ShaderResourceView, ID3D11Texture2D, ID3D11VertexShader,
         },
         Dxgi::Common::DXGI_SAMPLE_DESC,
     },
@@ -57,6 +64,8 @@ pub(crate) struct GlassState {
     pipelines: Option<Pipelines>,
     scratch: Option<Scratch>,
     glass_use: GlassUse,
+    /// The base surface's frame, while one above it is drawn.
+    pub(crate) beneath: Option<ID3D11Texture2D>,
 }
 
 struct Pipelines {
@@ -66,6 +75,8 @@ struct Pipelines {
     panel_fragment: ID3D11PixelShader,
     /// Blends by the panel's opacity.
     blend: ID3D11BlendState,
+    /// Lays a surface's pixels, premultiplied, over those beneath.
+    over: ID3D11BlendState,
     /// No depth test, and nothing written.
     depth: ID3D11DepthStencilState,
     /// The scissor test, for a pass to draw only what the next one samples.
@@ -86,6 +97,9 @@ struct Scratch {
     sizes: GlassTextures,
     /// The part of the frame, copied.
     copy: Texture,
+    /// The part of a surface above the base one, to lay over the base one's
+    /// in `copy`.
+    above: Option<Texture>,
     /// Blurred across.
     across: Texture,
     /// Blurred across and down.
@@ -160,7 +174,7 @@ pub(crate) fn draw(target: &Target<'_>, frame: &mut FrameState, glass: &Glass) -
 }
 
 impl GlassState {
-    /// Leaves what `texture` holds, blurred as `blur` says, in the scratch
+    /// Leaves what `texture` holds, over what is `beneath` it, blurred as `blur` says, in the scratch
     /// textures.
     fn blur(
         &mut self,
@@ -173,49 +187,67 @@ impl GlassState {
             Some(pipelines) => pipelines,
             None => self.pipelines.insert(Pipelines::new(device)?),
         };
-        let scratch = match &self.scratch {
+        let scratch = match &mut self.scratch {
             Some(scratch) if scratch.sizes == blur.textures => scratch,
             _ => self.scratch.insert(Scratch::new(device, blur.textures)?),
         };
         let [left, top] = blur.origin;
         let [width, height] = blur.textures.copy;
+        // The base surface's frame is as large as the window, as `texture` is.
+        let beneath = self.beneath.as_ref();
+        if beneath.is_some() && scratch.above.is_none() {
+            scratch.above = Some(Texture::new(device, blur.textures.copy, false)?);
+        }
+        let above = scratch.above.as_ref().filter(|_| beneath.is_some());
+        let copies = [
+            Some((beneath.unwrap_or(texture), &scratch.copy)),
+            above.map(|above| (texture, above)),
+        ];
         // SAFETY: Direct3D calls on the device's thread with live objects; the
         // box lies within the frame and fills the copy.
         unsafe {
             context.OMSetRenderTargets(None, None);
-            context.CopySubresourceRegion(
-                &scratch.copy.texture,
-                0,
-                0,
-                0,
-                0,
-                texture,
-                0,
-                Some(&D3D11_BOX {
-                    left,
-                    top,
-                    front: 0,
-                    right: left + width,
-                    bottom: top + height,
-                    back: 1,
-                }),
-            );
+            for (from, to) in copies.into_iter().flatten() {
+                context.CopySubresourceRegion(
+                    &to.texture,
+                    0,
+                    0,
+                    0,
+                    0,
+                    from,
+                    0,
+                    Some(&D3D11_BOX {
+                        left,
+                        top,
+                        front: 0,
+                        right: left + width,
+                        bottom: top + height,
+                        back: 1,
+                    }),
+                );
+            }
             context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
             context.VSSetShader(&pipelines.blur_vertex, None);
             context.PSSetShader(&pipelines.blur_fragment, None);
             context.PSSetSamplers(0, Some(slice::from_ref(&pipelines.sampler)));
-            context.OMSetBlendState(None, None, u32::MAX);
             context.OMSetDepthStencilState(&pipelines.depth, 0);
             context.RSSetState(&pipelines.scissored);
-            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
-                TopLeftX: 0.,
-                TopLeftY: 0.,
-                Width: blur.textures.blurred[0] as f32,
-                Height: blur.textures.blurred[1] as f32,
-                MinDepth: 0.,
-                MaxDepth: 1.,
-            }]));
         }
+        if let Some(above) = above {
+            // SAFETY: as above.
+            unsafe { context.OMSetBlendState(&pipelines.over, None, u32::MAX) };
+            let [width, height] = blur.textures.copy;
+            pipelines.pass(
+                context,
+                &unblurred(),
+                above,
+                &scratch.copy,
+                [width, height],
+                [0, 0, width, height],
+            )?;
+        }
+        // SAFETY: as above.
+        unsafe { context.OMSetBlendState(None, None, u32::MAX) };
         for (pass, from, to, region) in [
             (
                 &blur.across,
@@ -230,22 +262,7 @@ impl GlassState {
                 blur.down_region,
             ),
         ] {
-            write(context, &pipelines.pass, pass.as_bytes())?;
-            let [left, top, right, bottom] = region.map(|edge| edge as i32);
-            // SAFETY: as above.
-            unsafe {
-                context.PSSetShaderResources(0, Some(&[None]));
-                context.OMSetRenderTargets(Some(slice::from_ref(&to.target)), None);
-                context.PSSetShaderResources(0, Some(slice::from_ref(&from.view)));
-                context.PSSetConstantBuffers(PASS_SLOT, Some(slice::from_ref(&pipelines.pass)));
-                context.RSSetScissorRects(Some(&[RECT {
-                    left,
-                    top,
-                    right,
-                    bottom,
-                }]));
-                context.Draw(4, 0);
-            }
+            pipelines.pass(context, pass, from, to, blur.textures.blurred, region)?;
         }
         Ok(())
     }
@@ -269,7 +286,57 @@ impl GlassState {
     }
 }
 
+/// A pass that takes each pixel as it is.
+fn unblurred() -> GlassPass {
+    let mut pass = GlassPass {
+        step: [0.; 2],
+        radius: 0,
+        paired: 0,
+        weights: [[0.; 4]; _],
+    };
+    pass.weights[0][0] = 1.;
+    pass
+}
+
 impl Pipelines {
+    /// Draws `region` of `to`, of `size` pixels, with what `pass` takes from
+    /// `from`. The rest of what a pass reads is bound already.
+    fn pass(
+        &self,
+        context: &ID3D11DeviceContext,
+        pass: &GlassPass,
+        from: &Texture,
+        to: &Texture,
+        size: [u32; 2],
+        region: [u32; 4],
+    ) -> Result<()> {
+        write(context, &self.pass, pass.as_bytes())?;
+        let [left, top, right, bottom] = region.map(|edge| edge as i32);
+        // SAFETY: Direct3D calls on the device's thread with live objects.
+        unsafe {
+            context.PSSetShaderResources(0, Some(&[None]));
+            context.OMSetRenderTargets(Some(slice::from_ref(&to.target)), None);
+            context.PSSetShaderResources(0, Some(slice::from_ref(&from.view)));
+            context.PSSetConstantBuffers(PASS_SLOT, Some(slice::from_ref(&self.pass)));
+            context.RSSetViewports(Some(&[D3D11_VIEWPORT {
+                TopLeftX: 0.,
+                TopLeftY: 0.,
+                Width: size[0] as f32,
+                Height: size[1] as f32,
+                MinDepth: 0.,
+                MaxDepth: 1.,
+            }]));
+            context.RSSetScissorRects(Some(&[RECT {
+                left,
+                top,
+                right,
+                bottom,
+            }]));
+            context.Draw(4, 0);
+        }
+        Ok(())
+    }
+
     fn new(device: &ID3D11Device) -> Result<Self> {
         let vertex = |bytes: &[u8]| -> Result<ID3D11VertexShader> {
             let mut shader = None;
@@ -294,6 +361,11 @@ impl Pipelines {
         blend.RenderTarget[0].DestBlend = D3D11_BLEND_INV_BLEND_FACTOR;
         blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_BLEND_FACTOR;
         blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL.0 as u8;
+        let mut over = blend;
+        over.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
+        over.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
+        over.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
+        over.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
         let rasterizer = D3D11_RASTERIZER_DESC {
             FillMode: D3D11_FILL_SOLID,
             CullMode: D3D11_CULL_NONE,
@@ -311,12 +383,14 @@ impl Pipelines {
             ..Default::default()
         };
         let mut blend_state = None;
+        let mut over_state = None;
         let mut depth = None;
         let mut scissored = None;
         let mut sampler = None;
         // SAFETY: descriptions and out-pointers that outlive the calls.
         unsafe {
             device.CreateBlendState(&blend, Some(&mut blend_state))?;
+            device.CreateBlendState(&over, Some(&mut over_state))?;
             // The depth and stencil tests are off, and nothing is written.
             let off = D3D11_DEPTH_STENCIL_DESC::default();
             device.CreateDepthStencilState(&off, Some(&mut depth))?;
@@ -329,6 +403,7 @@ impl Pipelines {
             panel_vertex: vertex(compiled_shader!("glass_vs"))?,
             panel_fragment: fragment(compiled_shader!("glass_ps"))?,
             blend: blend_state.context("glass blend state")?,
+            over: over_state.context("glass blend state")?,
             depth: depth.context("glass depth state")?,
             scissored: scissored.context("glass rasterizer state")?,
             sampler,
@@ -342,7 +417,8 @@ impl Scratch {
     fn new(device: &ID3D11Device, sizes: GlassTextures) -> Result<Self> {
         Ok(Self {
             sizes,
-            copy: Texture::new(device, sizes.copy, false)?,
+            copy: Texture::new(device, sizes.copy, true)?,
+            above: None,
             across: Texture::new(device, sizes.blurred, true)?,
             blurred: Texture::new(device, sizes.blurred, true)?,
         })

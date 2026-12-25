@@ -43,6 +43,9 @@ fn render_div_fixture(cx: &mut gpui::TestAppContext, build: fn() -> gpui::Div) -
 #[path = "../../../../gpui/src/fast/glass_fixtures.rs"]
 mod glass_tests;
 
+#[path = "../../../../gpui/src/fast/edge_fade_fixtures.rs"]
+mod edge_fade_tests;
+
 use render_div_fixture as render_glass_div;
 
 fn render_glass(scene: &Scene, side: usize) -> Option<Vec<u8>> {

@@ -23,6 +23,7 @@ pub(crate) mod composition;
 pub(crate) mod dependencies;
 pub(crate) mod dispatch;
 pub(crate) mod dynamic_textures;
+pub(crate) mod edge_fade;
 pub(crate) mod em_metrics;
 pub mod glass;
 pub(crate) mod glass_blur;

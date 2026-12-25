@@ -76,6 +76,10 @@ fn render_div_fixture(cx: &mut gpui::TestAppContext, build: fn() -> gpui::Div) -
 #[path = "../../../../gpui/src/fast/glass_fixtures.rs"]
 mod glass_tests;
 
+#[cfg(feature = "test-support")]
+#[path = "../../../../gpui/src/fast/edge_fade_fixtures.rs"]
+mod edge_fade_tests;
+
 /// Drawn with a depth buffer as a window's frame, and without one as a tile.
 #[cfg(feature = "test-support")]
 fn render_glass(scene: &Scene, side: usize) -> Option<Vec<u8>> {

@@ -95,11 +95,22 @@ struct FastRoundedClip {{
   float4 horizontal;
   float4 vertical;
 }};
+// An edge fade (gpui's fast/edge_fade.rs): how deep it is inside the top, right, bottom
+// and left edges, easing in.
+float fast_edge_fade(float2 local, float2 extent, float4 bands) {{
+  float ramp = 1;
+  if (bands.x > 0) ramp = min(ramp, clamp(local.y / bands.x, 0.0f, 1.0f));
+  if (bands.y > 0) ramp = min(ramp, clamp((extent.x - local.x) / bands.y, 0.0f, 1.0f));
+  if (bands.z > 0) ramp = min(ramp, clamp((extent.y - local.y) / bands.z, 0.0f, 1.0f));
+  if (bands.w > 0) ramp = min(ramp, clamp(local.x / bands.w, 0.0f, 1.0f));
+  return ramp * ramp;
+}}
 float fast_rounded_clip_coverage(float2 position, FastRoundedClip shape) {{
   float2 extent = shape.bounds.zw - shape.bounds.xy;
   if (extent.x <= 0 || extent.y <= 0) return 0;
   float2 local = position - shape.bounds.xy;
   float distance = max(max(-local.x, -local.y), max(local.x - extent.x, local.y - extent.y));
+  if (shape.horizontal.x < 0) return clamp(0.5f - distance, 0.0f, 1.0f) * fast_edge_fade(local, extent, shape.vertical);
   [unroll] for (uint corner = 0; corner < 4; ++corner) {{
     float2 radius = float2(shape.horizontal[corner], shape.vertical[corner]);
     if (radius.x <= 0 || radius.y <= 0) continue;

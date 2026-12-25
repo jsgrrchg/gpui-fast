@@ -430,6 +430,16 @@ fn fast_clip_corner(inward: vec2<f32>, radius: vec2<f32>, distance: f32) -> f32 
     }
     return distance;
 }
+// An edge fade (`gpui`'s `fast/edge_fade.rs`): how deep it is inside the top, right,
+// bottom and left edges, easing in.
+fn fast_edge_fade(local: vec2<f32>, extent: vec2<f32>, bands: vec4<f32>) -> f32 {
+    var ramp = 1.0;
+    if (bands.x > 0.0) { ramp = min(ramp, clamp(local.y / bands.x, 0.0, 1.0)); }
+    if (bands.y > 0.0) { ramp = min(ramp, clamp((extent.x - local.x) / bands.y, 0.0, 1.0)); }
+    if (bands.z > 0.0) { ramp = min(ramp, clamp((extent.y - local.y) / bands.z, 0.0, 1.0)); }
+    if (bands.w > 0.0) { ramp = min(ramp, clamp(local.x / bands.w, 0.0, 1.0)); }
+    return ramp * ramp;
+}
 fn fast_clip_shape(position: vec2<f32>, index: u32) -> f32 {
     let bounds = fast_clip_texel(index * 3u);
     let horizontal = fast_clip_texel(index * 3u + 1u);
@@ -438,6 +448,9 @@ fn fast_clip_shape(position: vec2<f32>, index: u32) -> f32 {
     if (extent.x <= 0.0 || extent.y <= 0.0) { return 0.0; }
     let local = position - bounds.xy;
     var distance = max(max(-local.x, -local.y), max(local.x - extent.x, local.y - extent.y));
+    if (horizontal.x < 0.0) {
+        return clamp(0.5 - distance, 0.0, 1.0) * fast_edge_fade(local, extent, vertical);
+    }
     distance = fast_clip_corner(vec2<f32>(local.x, local.y), vec2<f32>(horizontal.x, vertical.x), distance);
     distance = fast_clip_corner(vec2<f32>(extent.x - local.x, local.y), vec2<f32>(horizontal.y, vertical.y), distance);
     distance = fast_clip_corner(vec2<f32>(extent.x - local.x, extent.y - local.y), vec2<f32>(horizontal.z, vertical.z), distance);

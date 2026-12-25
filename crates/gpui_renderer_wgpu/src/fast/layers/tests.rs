@@ -130,6 +130,10 @@ mod rounded_clip_tests;
 mod glass_tests;
 
 #[cfg(feature = "test-support")]
+#[path = "../../../../gpui/src/fast/edge_fade_fixtures.rs"]
+mod edge_fade_tests;
+
+#[cfg(feature = "test-support")]
 use render_div_fixture as render_glass_div;
 
 #[cfg(feature = "test-support")]

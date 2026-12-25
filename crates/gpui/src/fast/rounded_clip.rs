@@ -14,6 +14,8 @@ use crate::{
 
 /// The curved padding edge, in device pixels. Adjacent borders can have
 /// different widths, so the inner corner is generally an ellipse.
+///
+/// Or an edge fade, whose radii say how deep it is (see `fast/edge_fade.rs`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Shape {
     pub(crate) bounds: Bounds<ScaledPixels>,
@@ -119,7 +121,7 @@ impl Shape {
         corners.into_iter().all(|(corner, radius, dx, dy)| {
             let rx = radius.width.0;
             let ry = radius.height.0;
-            if rx == 0. || ry == 0. {
+            if rx <= 0. || ry <= 0. {
                 return true;
             }
             let x = (position.x.0 - corner.x.0) * dx;

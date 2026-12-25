@@ -41,6 +41,7 @@ pub(crate) mod layout_key;
 mod line_break;
 pub(crate) mod list_height_hint;
 pub(crate) mod list_measure;
+pub(crate) mod list_tail;
 pub(crate) mod misc;
 pub(crate) mod number_shaping;
 pub(crate) mod observers;

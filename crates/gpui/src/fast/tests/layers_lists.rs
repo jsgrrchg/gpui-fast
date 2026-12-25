@@ -1280,6 +1280,38 @@ mod list {
         assert!(extended > 250, "frames kept the rows held ({extended})");
     }
 
+    /// The room kept at a list's end (`fast::list_tail`) is part of its last
+    /// row's height, which a layer shows without the list laying it out.
+    #[crate::test]
+    fn list_matches_layers_off_with_room_kept_at_its_end(cx: &mut TestAppContext) {
+        if !crate::fast::layers::COMPILED {
+            return;
+        }
+        let page = |cx: &mut TestAppContext| {
+            let state = ListState::new(12, ListAlignment::Top, px(50.));
+            state.set_tail_reservation(Some((10, px(20.))));
+            let (window, _) = page_at(cx, state.clone(), 1.25);
+            (state, AnyWindowHandle::from(window))
+        };
+        let (with, with_layers) = page(cx);
+        let (without, without_layers) = page(cx);
+        // Down past the end, up past the start, twice.
+        let mut deltas = vec![-9.; 50];
+        deltas.extend([9.; 50]);
+        deltas.extend(deltas.clone());
+        let composited =
+            compare_with_layers_off(cx, with_layers, without_layers, &deltas, "room at the end");
+        assert!(composited > 60, "the layer was composited ({composited})");
+        for state in [with, without] {
+            // The last two rows, 70 px tall, span the viewport less 20.
+            let spanned = state.offset_for_item(12) - state.offset_for_item(10);
+            assert!(
+                (spanned - px(VIEWPORT_HEIGHT - 20.)).abs() < px(0.01),
+                "{spanned}"
+            );
+        }
+    }
+
     #[crate::test]
     fn a_list_splice_repaints_the_layer(cx: &mut TestAppContext) {
         if !crate::fast::layers::COMPILED {

@@ -75,6 +75,7 @@ pub(crate) struct StateInner {
     pub(crate) follow_state: FollowState,
     pub(crate) version: crate::fast::dependencies::StateVersion,
     pub(crate) fast_measure: crate::fast::list_measure::DeferredMeasure,
+    pub(crate) fast_tail: crate::fast::list_tail::TailReservation,
 }
 
 #[derive(Clone, Copy)]
@@ -218,10 +219,10 @@ struct LayoutItemsResponse {
     item_layouts: VecDeque<ItemLayout>,
 }
 
-struct ItemLayout {
-    index: usize,
+pub(crate) struct ItemLayout {
+    pub(crate) index: usize,
     element: AnyElement,
-    size: Size<Pixels>,
+    pub(crate) size: Size<Pixels>,
 }
 
 /// Frame state used by the [List] element after layout.
@@ -330,6 +331,7 @@ impl ListState {
             follow_state: FollowState::default(),
             version: crate::fast::dependencies::StateVersion::default(),
             fast_measure: crate::fast::list_measure::DeferredMeasure::default(),
+            fast_tail: crate::fast::list_tail::TailReservation::default(),
         })))
     }
 
@@ -393,6 +395,7 @@ impl ListState {
         let state = &mut *state;
         crate::fast::dependencies::StateVersion::bump(&state.version);
         crate::fast::list_measure::forget_reveal(state);
+        crate::fast::list_tail::forget(state);
         if let Some(size_hint) = size_hint {
             crate::fast::list_height_hint::set(state, size_hint.height);
         }
@@ -518,6 +521,7 @@ impl ListState {
         let state = &mut *self.0.borrow_mut();
         crate::fast::dependencies::StateVersion::bump(&state.version);
         crate::fast::list_measure::forget_reveal(state);
+        crate::fast::list_tail::release(state);
 
         let mut spliced_count = 0;
         let replacements = focus_handles.into_iter().map(|focus_handle| {
@@ -1117,6 +1121,7 @@ impl StateInner {
         );
 
         let mut all_ready = true;
+        let fast_old_items = self.items.clone();
         let measured_items = self.items.iter().enumerate().map(|(ix, item)| {
             let size = item.size().unwrap_or_else(|| {
                 let mut element = render_item(ix, window, cx);
@@ -1135,6 +1140,7 @@ impl StateInner {
         });
 
         self.items = SumTree::from_iter(measured_items, ());
+        crate::fast::list_tail::note_all_measured(self, &fast_old_items);
         self.measuring_behavior = ListMeasuringBehavior::Measure(all_ready);
         crate::fast::list_measure::end_deferred(self);
     }
@@ -1211,6 +1217,7 @@ impl StateInner {
                     cx,
                 );
                 let ready = self.is_item_ready(item_index, cx);
+                crate::fast::list_tail::note_measured(self, item_index);
                 if ix == 0
                     && ready
                     && let Some(anchor) = self.scroll_anchor.as_mut()
@@ -1253,6 +1260,14 @@ impl StateInner {
                 break;
             }
         }
+        rendered_height += crate::fast::list_tail::reserve(
+            self,
+            &old_items,
+            scroll_top.item_ix,
+            &mut measured_items,
+            &mut item_layouts,
+            available_height,
+        );
         rendered_height += padding.bottom;
         let reached_end = scroll_top.item_ix + item_layouts.len() == old_items.summary().count;
 
@@ -1289,6 +1304,15 @@ impl StateInner {
                         element,
                         size: element_size,
                     });
+                    crate::fast::list_tail::note_measured(self, item_index);
+                    backfill -= crate::fast::list_tail::reserve(
+                        self,
+                        &old_items,
+                        item_index,
+                        &mut measured_items,
+                        &mut item_layouts,
+                        available_height,
+                    );
                     if item.contains_focused(window, cx) {
                         rendered_focused_item = true;
                     }
@@ -1339,6 +1363,7 @@ impl StateInner {
                         *size
                     } else {
                         let mut element = render_item(cursor.start().0, window, cx);
+                        crate::fast::list_tail::note_measured(self, cursor.start().0);
                         crate::fast::layout_key::layout_as_list_item(
                             &mut element,
                             cursor.start().0,

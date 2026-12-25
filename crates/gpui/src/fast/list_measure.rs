@@ -315,8 +315,12 @@ fn replace_items(state: &mut StateInner, replacements: Vec<(usize, ListItem)>) {
     if replacements.is_empty() {
         return;
     }
-    let mut old_items = state.items.cursor::<Count>(());
     let mut new_items = SumTree::default();
+    let last = state.items.summary().count.saturating_sub(1);
+    if replacements.iter().any(|(ix, _)| *ix == last) {
+        crate::fast::list_tail::forget(state);
+    }
+    let mut old_items = state.items.cursor::<Count>(());
     for (ix, item) in replacements {
         new_items.append(old_items.slice(&Count(ix), Bias::Right), ());
         new_items.push(item, ());

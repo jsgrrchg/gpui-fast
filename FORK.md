@@ -5,6 +5,9 @@ what [gpui-terminal](https://github.com/jsgrrchg/gpui-terminal) needs from it
 and gpui-fast does not offer. It is not published to crates.io: the app depends
 on it by `rev`.
 
+The branch `blocks` holds, besides, what [Blocks](https://github.com/jsgrrchg/Blocks)
+needs. Both are to become one once both apps draw with this fork.
+
 ## Branches and tags
 
 - `main` is an exact copy of gpui-fast's `main`. Nothing is committed to it.
@@ -12,6 +15,8 @@ on it by `rev`.
   at `79323c8`. It may be rebased.
 - Every commit the app has pointed at has a tag, `gt-1`, `gt-2` and so on, so
   it stays reachable after a rebase. A tag never moves.
+- `blocks` started at `gt-5`, and its commits are tagged `bk-1`, `bk-2` and so
+  on, by the same rules.
 
 ## What it adds
 
@@ -25,6 +30,7 @@ gpui-fast's API, listed in [`docs/upstream-sync.md`](docs/upstream-sync.md).
 | `gpui_tokio` | `crates/gpui_tokio` | Runs Tokio futures as GPUI tasks. A crate of Zed's that neither GPUI's repository nor gpui-fast has; copied from Zui |
 | `ImageSource::evict` | `gpui`: `fast/image_evict.rs` | Lets go of an image's sprite atlas tiles with its asset. After `ImageSource::remove_asset` a window keeps them until it next draws, and an application cannot reach the decoded image to call `App::drop_image` with it |
 | `Window::paint_glyph_transformed` | `gpui`: `fast/glyph_transform.rs` | Paints one glyph turned or scaled. gpui-fast's `ShapedLine::paint_transformed` turns a whole line. Zui's takes a blur too; this one does not |
+| `ListState::set_tail_reservation` and `offset_for_item` | `gpui`: `fast/list_tail.rs` | Room at a list's end, so that a chat's last message rests at the top while its answer is short; and where an item is in the list's content. Neither can be worked out outside the list's layout without a frame's delay |
 | `Window::paint_backdrop_blur` and `gpui::glass` | `gpui`: `fast/glass.rs` and `fast/glass_blur.rs`, and `fast/glass.rs` of each renderer | Paints glass: a panel that shows, blurred, what is beneath it. `gpui::glass` is for the renderers |
 
 ## Rules

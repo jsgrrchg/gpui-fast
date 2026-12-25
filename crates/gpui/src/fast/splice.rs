@@ -440,7 +440,12 @@ impl Window {
             built.push(gap);
             // Stop before running any later writer. An intervening reader
             // in the ordinary layout walk must see only the first write.
-            if self.copied_offset_changed(previous, &offset_readers) {
+            // A gap that scrolls a container around it, as an editor keeping
+            // the line being read in place does, has it placed again too: what
+            // the copied part tracks is part of how it was drawn, read or not.
+            if self.copied_offset_changed(previous, &offset_readers)
+                || kept_states.iter().any(|read| read.at != read.version.get())
+            {
                 rebuild_ancestor = true;
                 break;
             }

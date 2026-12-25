@@ -752,6 +752,76 @@ mod copied_beside_gaps {
 
     crate::actions!(splice_test, [ActivateRow]);
 
+    /// Holds `child` in a container `scroll` tracks, over room to scroll.
+    struct Scroller {
+        scroll: ScrollHandle,
+        child: Entity<Placer>,
+    }
+    impl Render for Scroller {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use crate::{InteractiveElement as _, StatefulInteractiveElement as _};
+            div()
+                .id("scroller")
+                .size(px(100.))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .child(self.child.clone())
+        }
+    }
+
+    /// Scrolls the container it is in as it renders, and keeps where it was
+    /// placed with the offset it was placed at.
+    struct Placer {
+        scroll: ScrollHandle,
+        to: f32,
+        placed: Rc<std::cell::Cell<Option<(crate::Pixels, crate::Pixels)>>>,
+    }
+    impl Render for Placer {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.scroll.set_offset(point(px(0.), px(self.to)));
+            let (scroll, placed) = (self.scroll.clone(), self.placed.clone());
+            div().h(px(1000.)).child(
+                canvas(
+                    move |bounds, _, _| {
+                        placed.set(Some((bounds.top(), scroll.offset().y)));
+                    },
+                    |bounds, (), window, _| {
+                        window.paint_quad(crate::fill(bounds, rgb(0x00ff00)));
+                    },
+                )
+                .size(px(24.)),
+            )
+        }
+    }
+
+    /// A view that scrolls the container around it as it renders is drawn
+    /// where that puts it on the same frame, as drawing from scratch does.
+    #[crate::test]
+    fn a_gap_scrolling_the_container_around_it_is_placed_at_once(cx: &mut TestAppContext) {
+        let scroll = ScrollHandle::new();
+        let placed = Rc::new(std::cell::Cell::new(None));
+        let child = cx.new(|_| Placer {
+            scroll: scroll.clone(),
+            to: 0.,
+            placed: placed.clone(),
+        });
+        let (_, cx) = cx.add_window_view({
+            let child = child.clone();
+            move |_, _| Scroller { scroll, child }
+        });
+        cx.run_until_parked();
+        assert_eq!(placed.get(), Some((px(0.), px(0.))));
+
+        for to in [-54., -300., -20.] {
+            child.update(cx, |child, cx| {
+                child.to = to;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert_eq!(placed.get(), Some((px(to), px(to))));
+        }
+    }
+
     struct ScrollGap {
         scroll: crate::UniformListScrollHandle,
         uniform: bool,

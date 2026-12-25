@@ -20,6 +20,16 @@ use crate::{
 const CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
 const GEOMETRY_KEY: LayerKey = LayerKey(u32::MAX);
 
+/// What the rounded clip that `texture` stands for in `scene` holds.
+pub(crate) fn content(scene: &Scene, texture: AtlasTextureId) -> Option<&Scene> {
+    let key = texture.index.checked_sub(CLIP_TEXTURE_BASE)? + (CLIP_TEXTURE_BASE - 0xF000_0000);
+    let mut frames = scene.layers.frames.iter();
+    frames
+        .find(|frame| frame.key.0 == key && frame.tile_size == 0)?
+        .content
+        .scene()
+}
+
 /// Materialize private paint scopes as existing, renderer-readable layer
 /// objects. Preserve the original operation stream for retained paint ranges.
 pub(crate) fn compile(scene: &mut Scene) {

@@ -17,7 +17,9 @@
 //! every scene's globals live in slots of one buffer written only when they
 //! change; and pass state is set only when it changes. Each scene is drawn as
 //! upstream draws its one: opaque rectangles first, front to back, writing
-//! depth, then every batch at the depth of its place among the quads.
+//! depth, then every batch at the depth of its place among the quads. A
+//! scene with glass is drawn so up to each panel, which blurs what was drawn
+//! by then (`crate::fast::glass`).
 //!
 //! The recording borrows the GPU objects it draws with through
 //! [`FrameHost`], so the pixel tests' surfaceless harness records frames
@@ -54,11 +56,13 @@ pub(crate) struct FrameState {
     tiles: Vec<PathTile>,
     scene_globals: Vec<GlobalParams>,
     masks: Masks,
+    glass: crate::fast::glass::GlassState,
 }
 
 impl FrameState {
     pub(crate) fn invalidate_layer_caches(&mut self) {
         self.masks = Masks::default();
+        self.glass = Default::default();
         self.layers.clear();
     }
 }
@@ -290,6 +294,7 @@ fn record_with(
 ) -> Result<Option<wgpu::SubmissionIndex>> {
     state.bind_groups.begin_frame();
     state.depth.begin_frame();
+    state.glass.begin_frame();
 
     // The layer tiles to rasterize before the frame draws them.
     let planned = state
@@ -669,8 +674,11 @@ pub(crate) struct SceneDraw<'a> {
 }
 
 enum StepKind {
-    /// The scene's opaque rectangles, front to back, writing depth.
-    Opaque,
+    /// The opaque rectangles among these quads of the scene, front to back,
+    /// writing depth: all of them, or those up to a panel of glass.
+    Opaque(Range<u32>),
+    /// A panel of glass, in a pass of its own.
+    Glass(gpui::glass::Glass),
     Batch(PrimitiveBatch),
 }
 
@@ -694,6 +702,9 @@ struct DrawStep {
 /// clip, so its own depths are mapped into the range between the parent quads
 /// before and after it; it has no opaque pass, its quad pass drawing every
 /// quad masked (see `rounded_clip::shader`).
+///
+/// Returns whether the scene has glass, itself or in a clip. The opaque
+/// rectangles after it are then drawn after it, not to be blurred in it.
 #[allow(clippy::too_many_arguments)]
 fn collect_steps(
     index: usize,
@@ -703,24 +714,53 @@ fn collect_steps(
     range: (f32, f32),
     steps: &mut Vec<DrawStep>,
     clip_sets: &mut ClipSets,
-) {
+) -> bool {
     let plan = &graph.scenes[index];
     let scene = plan.scene;
     let base = graph.uploads[index].quads.first;
     let scale = quad_depth_scale((base as usize) + scene.quads.len());
     let map = |depth: f32| range.0 + depth * (range.1 - range.0);
-    if !scene.quads.is_empty() && !plan.clipped {
-        steps.push(DrawStep {
-            scene: index,
-            kind: StepKind::Opaque,
-            clip: binding,
-            depth: range,
-            tiles: 0..0,
-        });
-    }
+    let quad_count = scene.quads.len() as u32;
+    let mut opaque = steps.len();
+    let push_opaque = |steps: &mut Vec<DrawStep>, from: u32| {
+        if !plan.clipped {
+            steps.push(DrawStep {
+                scene: index,
+                kind: StepKind::Opaque(from..quad_count),
+                clip: binding,
+                depth: range,
+                tiles: 0..0,
+            });
+        }
+    };
+    push_opaque(steps, 0);
+    let mut has_glass = false;
     let mut quad_cursor = 0u32;
     let mut tile_cursor = plan.tiles_start;
     for batch in scene.batches() {
+        if let PrimitiveBatch::PolychromeSprites {
+            texture_id,
+            ref range,
+        } = batch
+            && gpui::glass::is_glass_texture(texture_id)
+        {
+            has_glass = true;
+            end_opaque(steps, opaque, quad_cursor);
+            steps.extend(range.clone().filter_map(|sprite| {
+                Some(DrawStep {
+                    scene: index,
+                    kind: StepKind::Glass(gpui::glass::Glass::of(
+                        &scene.polychrome_sprites[sprite],
+                    )?),
+                    clip: binding,
+                    depth: (0., 1.),
+                    tiles: 0..0,
+                })
+            }));
+            opaque = steps.len();
+            push_opaque(steps, quad_cursor);
+            continue;
+        }
         if let PrimitiveBatch::PolychromeSprites {
             texture_id,
             ref range,
@@ -750,7 +790,7 @@ fn collect_steps(
                     child.scene,
                 ));
                 let child_binding = clip_sets.push(clips);
-                collect_steps(
+                let child_has_glass = collect_steps(
                     group.content,
                     graph,
                     clips,
@@ -760,6 +800,12 @@ fn collect_steps(
                     clip_sets,
                 );
                 clips.pop();
+                if child_has_glass {
+                    has_glass = true;
+                    end_opaque(steps, opaque, quad_cursor);
+                    opaque = steps.len();
+                    push_opaque(steps, quad_cursor);
+                }
             }
             continue;
         }
@@ -790,6 +836,19 @@ fn collect_steps(
             tiles,
         });
     }
+    has_glass
+}
+
+/// Ends the opaque rectangles of the step at `index`, if it is one, at the
+/// quad `end`.
+fn end_opaque(steps: &mut [DrawStep], index: usize, end: u32) {
+    if let Some(DrawStep {
+        kind: StepKind::Opaque(quads),
+        ..
+    }) = steps.get_mut(index)
+    {
+        quads.end = end;
+    }
 }
 
 /// Records the pass that draws `draw.scene` into `draw.view`.
@@ -819,7 +878,7 @@ pub(crate) fn draw_scene(
     };
 
     let mut steps = Vec::new();
-    collect_steps(
+    let has_glass = collect_steps(
         draw.scene,
         graph,
         &mut SmallVec::new(),
@@ -830,27 +889,42 @@ pub(crate) fn draw_scene(
     );
     let (clip_binding, clip_alignment) = masks.bind(target, draw.clip_pass);
 
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(draw.label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: draw.view,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(draw.clear),
-                store: wgpu::StoreOp::Store,
-            },
-            depth_slice: None,
-        })],
-        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-            view: depth_view,
-            depth_ops: Some(wgpu::Operations {
-                load: wgpu::LoadOp::Clear(0.0),
-                store: wgpu::StoreOp::Discard,
-            }),
-            stencil_ops: None,
-        }),
-        ..Default::default()
-    });
+    // Glass is copied out of what the frame holds.
+    let copyable = has_glass
+        .then(|| state.glass.copyable(target, draw.view))
+        .flatten();
+    let view = copyable.as_ref().unwrap_or(draw.view);
+    let begin_pass = |encoder: &mut wgpu::CommandEncoder, first: bool| {
+        encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(draw.label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: match first {
+                            true => wgpu::LoadOp::Clear(draw.clear),
+                            false => wgpu::LoadOp::Load,
+                        },
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        // What is drawn after glass was painted after all that
+                        // was drawn before it: no depth is carried over.
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            })
+            .forget_lifetime()
+    };
+    let mut pass = begin_pass(encoder, true);
     let mut bound = PassState::default();
     let mut viewport = None;
     for step in steps {
@@ -861,6 +935,21 @@ pub(crate) fn draw_scene(
         let clip_offset = step
             .clip
             .map_or(0, |index| (index as u32 + 1) * clip_alignment);
+        if let StepKind::Glass(glass) = &step.kind {
+            drop(pass);
+            let blurred =
+                state
+                    .glass
+                    .blur(target, encoder, view.texture(), glass, &texture_bind_group);
+            pass = begin_pass(encoder, false);
+            if let Some(blurred) = blurred {
+                pass.set_bind_group(3, clip_binding, &[clip_offset]);
+                blurred.draw(&mut pass);
+            }
+            bound = PassState::default();
+            viewport = None;
+            continue;
+        }
         pass.set_bind_group(3, clip_binding, &[clip_offset]);
         if viewport != Some(step.depth) {
             pass.set_viewport(
@@ -874,11 +963,16 @@ pub(crate) fn draw_scene(
             viewport = Some(step.depth);
         }
         let batch = match step.kind {
-            StepKind::Opaque => {
+            StepKind::Glass(_) => continue,
+            StepKind::Opaque(quads) => {
+                if quads.is_empty() {
+                    continue;
+                }
                 bound.set_pipeline(&mut pass, &pipelines.opaque_quads);
                 bound.set_bind_group(&mut pass, 0, scene_globals);
                 bound.set_bind_group(&mut pass, 1, &upload.quads.group);
-                pass.draw(0..4, 0..scene.quads.len() as u32);
+                let count = scene.quads.len() as u32;
+                pass.draw(0..4, count - quads.end..count - quads.start);
                 continue;
             }
             StepKind::Batch(batch) => batch,
@@ -1003,6 +1097,9 @@ pub(crate) fn draw_scene(
         }
     }
     drop(pass);
+    if copyable.is_some() {
+        state.glass.present(target, encoder, draw.view);
+    }
 }
 
 /// The bind group of an atlas texture, or `None` once the atlas has released

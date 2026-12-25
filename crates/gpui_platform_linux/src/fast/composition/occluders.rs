@@ -1,7 +1,7 @@
 //! Conservative X11 occlusion rectangles. Rounded clip group markers are
 //! containers, not images: only their drawable descendants contribute bounds.
 
-use gpui::{Bounds, ContentMask, DevicePixels, ScaledPixels, Scene};
+use gpui::{Bounds, ContentMask, DevicePixels, ScaledPixels, Scene, glass::Glass};
 
 /// Bound shape request size for text-heavy overlays, as before clip groups.
 const MAX_OCCLUDER_RECTANGLES: usize = 256;
@@ -71,6 +71,11 @@ fn collect(
         if let Some(group) = group {
             if let Some(child) = group.content.scene() {
                 collect(child, opaque_only, Some(bounds), rectangles);
+            }
+        } else if let Some(glass) = Glass::of(sprite) {
+            // Its sprite covers what the blur reaches too.
+            if !opaque_only {
+                rectangles.push(clipped(glass.bounds, &sprite.content_mask));
             }
         } else {
             rectangles.push(bounds);

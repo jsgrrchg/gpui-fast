@@ -25,6 +25,7 @@ gpui-fast's API, listed in [`docs/upstream-sync.md`](docs/upstream-sync.md).
 | `gpui_tokio` | `crates/gpui_tokio` | Runs Tokio futures as GPUI tasks. A crate of Zed's that neither GPUI's repository nor gpui-fast has; copied from Zui |
 | `ImageSource::evict` | `gpui`: `fast/image_evict.rs` | Lets go of an image's sprite atlas tiles with its asset. After `ImageSource::remove_asset` a window keeps them until it next draws, and an application cannot reach the decoded image to call `App::drop_image` with it |
 | `Window::paint_glyph_transformed` | `gpui`: `fast/glyph_transform.rs` | Paints one glyph turned or scaled. gpui-fast's `ShapedLine::paint_transformed` turns a whole line. Zui's takes a blur too; this one does not |
+| `Window::paint_backdrop_blur` and `gpui::glass` | `gpui`: `fast/glass.rs` and `fast/glass_blur.rs`, and `fast/glass.rs` of each renderer | Paints glass: a panel that shows, blurred, what is beneath it. `gpui::glass` is for the renderers |
 
 ## Rules
 

@@ -211,6 +211,10 @@ the rest and has no overlay. A table in a rounded frame, whose corner notches ar
 frame's border, composites with only the paths and the border drawn each
 frame.
 
+Glass (`Window::paint_backdrop_blur`) is drawn as paths are: it blurs what the
+frame holds beneath it, which a tile rasterized apart does not. Glass over a
+layer needs nothing, as the tiles are drawn before it.
+
 ### Changes inside a list's rows
 
 A virtual list's layer keeps what each row read apart from what the list read

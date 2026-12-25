@@ -4513,6 +4513,36 @@ mod integration {
         assert!(composited >= 6, "composited {composited} frames");
     }
 
+    /// Glass in the content, with its fill, is drawn over the tiles of what is
+    /// under it, wherever the content is scrolled to.
+    #[crate::test]
+    fn glass_in_a_layer_matches_drawing_without_layers(cx: &mut TestAppContext) {
+        use super::decisions::{LayerPage, new_page};
+        use crate::{canvas, point, size};
+        for scale_factor in [1., 1.6] {
+            let composited = matches_drawing_without_layers(cx, scale_factor, |cx| LayerPage {
+                extra: Some(std::rc::Rc::new(|| {
+                    canvas(
+                        |_, _, _| {},
+                        |bounds, _, window, _| {
+                            let panel = crate::Bounds::new(
+                                bounds.origin + point(px(10.), px(70.)),
+                                size(px(40.), px(20.)),
+                            );
+                            window.paint_backdrop_blur(panel, crate::Corners::all(px(4.)), px(3.));
+                            window.paint_quad(crate::fill(panel, crate::white().opacity(0.5)));
+                        },
+                    )
+                    .w(px(100.))
+                    .h(px(100.))
+                    .into_any_element()
+                })),
+                ..new_page(false, cx)
+            });
+            assert!(composited >= 6, "composited {composited} frames");
+        }
+    }
+
     /// A scrollbar beside the container, which reads the offset where it is
     /// prepainted and painted, moves with the offset while the content is
     /// composited, as it does without layers.

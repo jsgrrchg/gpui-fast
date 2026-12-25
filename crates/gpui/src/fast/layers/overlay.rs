@@ -1,5 +1,9 @@
 //! Content a layer's tiles cannot hold, drawn over them in the frame.
 //!
+//! Glass (`fast::glass`) is such content: it blurs what the frame holds under
+//! it, which a tile rasterized apart does not. It is treated as paths are,
+//! below.
+//!
 //! Paths are never rasterized into tiles: the path shaders antialias with
 //! `dpdx`/`dpdy` (`dfdx`/`dfdy`, `ddx`/`ddy`), differences within the 2×2
 //! pixel quads the rasterizer shades together, and a tile composited at an
@@ -45,6 +49,17 @@ pub(crate) fn reach(primitive: &Primitive) -> Bounds<ScaledPixels> {
     }
 }
 
+/// Whether tiles cannot hold `primitive`.
+pub(crate) fn untiled(primitive: &Primitive) -> bool {
+    match primitive {
+        Primitive::Path(_) => true,
+        Primitive::PolychromeSprite(sprite) => {
+            crate::fast::glass::is_glass_texture(sprite.tile.texture_id)
+        }
+        _ => false,
+    }
+}
+
 /// The rank of a primitive's kind among the batches of one draw order, as
 /// `BatchIterator` draws them.
 fn rank(primitive: &Primitive) -> u8 {
@@ -61,17 +76,21 @@ fn rank(primitive: &Primitive) -> u8 {
     }
 }
 
+/// Whether tiles cannot hold something `operations` paint.
+pub(crate) fn any_untiled(operations: &[PaintOperation]) -> bool {
+    operations.iter().any(
+        |operation| matches!(operation, PaintOperation::Primitive(primitive) if untiled(primitive)),
+    )
+}
+
 /// `operations`, as a scene recorded them (each primitive holding the draw
 /// order the scene gave it), split into the operations tiles are rasterized
-/// from and the overlay, in drawing order. `None` when they paint no path,
-/// and the tiles hold them all.
+/// from and the overlay, in drawing order. `None` when they paint no path nor
+/// glass, and the tiles hold them all.
 pub(crate) fn split(
     operations: &[PaintOperation],
 ) -> Option<(Vec<PaintOperation>, Vec<Primitive>)> {
-    let painted_path = operations
-        .iter()
-        .any(|operation| matches!(operation, PaintOperation::Primitive(Primitive::Path(_))));
-    if !painted_path {
+    if !any_untiled(operations) {
         return None;
     }
     // A lifted primitive cannot carry scope markers. Keep scoped paths in
@@ -101,7 +120,7 @@ pub(crate) fn split(
     let mut overlay = Vec::new();
     for ((_, _, ix), primitive) in sequence {
         let reach = reach(primitive);
-        if matches!(primitive, Primitive::Path(_))
+        if untiled(primitive)
             || union.is_some_and(|union| union.intersects(&reach))
                 && reaches.iter().any(|earlier| earlier.intersects(&reach))
         {

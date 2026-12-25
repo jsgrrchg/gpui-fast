@@ -22,7 +22,7 @@ use std::cell::Cell;
 
 use gpui::{
     Bounds, Hsla, LayerFrame, Point, Primitive, Quad, Rgba, ScaledPixels, Scene, Size,
-    WindowBackgroundAppearance, decode_layer_tile, point,
+    WindowBackgroundAppearance, decode_layer_tile, glass::is_glass_texture, point,
 };
 use windows::Win32::{
     Foundation::{COLORREF, RECT, WPARAM},
@@ -144,7 +144,8 @@ fn edge_colors(
     // Primitives are in drawing order, so the last one over a sample is on top.
     for sprite in &scene.polychrome_sprites {
         let bounds = sprite.bounds.intersect(&sprite.content_mask.bounds);
-        if !reaches_edge(&bounds, corner) {
+        // Glass shows about what is beneath it.
+        if !reaches_edge(&bounds, corner) || is_glass_texture(sprite.tile.texture_id) {
             continue;
         }
         let tile = decode_layer_tile(sprite.tile.texture_id, sprite.tile.tile_id).and_then(

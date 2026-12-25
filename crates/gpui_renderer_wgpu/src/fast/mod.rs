@@ -14,6 +14,7 @@ pub(crate) mod colr_v1;
 pub(crate) mod composition;
 pub(crate) mod dynamic_textures;
 pub(crate) mod frame;
+pub(crate) mod glass;
 pub(crate) mod globals;
 pub(crate) mod layers;
 pub(crate) mod limits;

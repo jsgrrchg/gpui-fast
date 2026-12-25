@@ -125,6 +125,31 @@ const TILE: u32 = 512;
 #[path = "../../../../gpui/src/fast/rounded_clip_fixtures.rs"]
 mod rounded_clip_tests;
 
+#[cfg(feature = "test-support")]
+#[path = "../../../../gpui/src/fast/glass_fixtures.rs"]
+mod glass_tests;
+
+#[cfg(feature = "test-support")]
+use render_div_fixture as render_glass_div;
+
+#[cfg(feature = "test-support")]
+fn render_glass(scene: &Scene, side: usize) -> Option<Vec<u8>> {
+    // One device for all of a test's scenes: it draws many.
+    thread_local! {
+        static HARNESS: std::cell::RefCell<Option<Harness>> = std::cell::RefCell::new(Harness::new());
+    }
+    let size = device_size(side as i32, side as i32);
+    HARNESS.with_borrow_mut(|harness| {
+        let harness = harness.as_mut()?;
+        let pixels = harness.render(scene, size, rgba(0xffffffff));
+        // A texture that cannot be copied from, as a window's, and the next frame
+        // drawn with what the last one left.
+        let again = harness.render_through_a_window(scene, size, rgba(0xffffffff));
+        assert_same_pixels(&again, &pixels, side);
+        Some(pixels)
+    })
+}
+
 #[cfg(all(feature = "test-support", not(target_family = "wasm")))]
 #[path = "rounded_clip_texture_tests.rs"]
 mod rounded_clip_texture_tests;
@@ -973,6 +998,52 @@ impl Harness {
         size: Size<DevicePixels>,
         clear: Rgba,
     ) -> Vec<u8> {
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC;
+        let texture = self.render_into(usage, scene, size, clear);
+        read_back(&self.device, &self.queue, &texture, self.format)
+    }
+
+    /// [`Self::render`] into a texture that cannot be copied from, as a
+    /// window's may not be.
+    #[cfg(feature = "test-support")]
+    fn render_through_a_window(
+        &mut self,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+        clear: Rgba,
+    ) -> Vec<u8> {
+        let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let window = wgpu::TextureUsages::TEXTURE_BINDING | attachment;
+        let window = self.render_into(window, scene, size, clear);
+        let readable = self.device.create_texture(&wgpu::TextureDescriptor {
+            texture_binding_view_dimension: None,
+            label: Some("harness_readable"),
+            size: window.size(),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.format,
+            usage: wgpu::TextureUsages::COPY_SRC | attachment,
+            view_formats: &[],
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        wgpu::util::TextureBlitter::new(&self.device, self.format).copy(
+            &self.device,
+            &mut encoder,
+            &window.create_view(&Default::default()),
+            &readable.create_view(&Default::default()),
+        );
+        self.queue.submit([encoder.finish()]);
+        read_back(&self.device, &self.queue, &readable, self.format)
+    }
+
+    fn render_into(
+        &mut self,
+        usage: wgpu::TextureUsages,
+        scene: &Scene,
+        size: Size<DevicePixels>,
+        clear: Rgba,
+    ) -> wgpu::Texture {
         let (width, height) = (size.width.0 as u32, size.height.0 as u32);
         self.write_globals(width, height);
         self.atlas.before_frame();
@@ -989,7 +1060,7 @@ impl Harness {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: self.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage,
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1000,7 +1071,7 @@ impl Harness {
             a: clear.a as f64,
         };
         crate::fast::frame::record_into(self, scene, &view, size, clear).expect("frame recorded");
-        read_back(&self.device, &self.queue, &texture, self.format)
+        texture
     }
 
     /// Writes the gamma parameters every scene's globals share.

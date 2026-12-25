@@ -1,15 +1,18 @@
 //! `fast/glyph_transform.rs`: glyphs painted by `ShapedLine::paint_transformed`
 //! or inside `Window::with_glyph_transformation` carry its transformation, are not
 //! culled by where they sit on their line, and glyphs painted outside it are
-//! upstream's.
+//! upstream's. A glyph painted by `Window::paint_glyph_transformed` carries
+//! its own transformation, and is there again when its view is drawn from last
+//! frame.
 
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use super::oracle::GlyphBoxTextSystem;
 use crate::{
-    App, AppContext as _, Bounds, ContentMask, Context, IntoElement, NoopTextSystem, Pixels, Point,
-    Radians, Render, ScaledPixels, Styled as _, TestAppContext, TextAlign, TextRun,
-    TransformationMatrix, Window, canvas, point, px, size,
+    App, AppContext as _, Bounds, ContentMask, Context, Entity, IntoElement, MonochromeSprite,
+    NoopTextSystem, ParentElement as _, Pixels, Point, Radians, Render, ScaledPixels, Styled as _,
+    TestAppContext, TextAlign, TextRenderingMode, TextRun, TransformationMatrix, Window,
+    WindowHandle, canvas, div, point, px, size,
 };
 
 /// Paints "AB" at `origin`, clipped to the window's top-left 100 px square,
@@ -157,4 +160,171 @@ fn a_line_off_its_mask_that_the_transformation_brings_in_is_drawn() {
         vec![translation(-120. * SCALE, 0.)],
     );
     assert_eq!(moved_in.len(), 2);
+}
+
+/// Paints the glyphs of "AB" one by one at `origin`, clipped as [`Label`]
+/// does, each with the same transformation.
+struct Glyphs {
+    origin: Point<Pixels>,
+    transformation: TransformationMatrix,
+    renders: Rc<Cell<usize>>,
+}
+
+impl Render for Glyphs {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders.set(self.renders.get() + 1);
+        let (origin, transformation) = (self.origin, self.transformation);
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                // The test platform has none, and a frame asks it as it starts.
+                window.can_use_subpixel_rendering = true;
+                let mask = ContentMask {
+                    bounds: Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.))),
+                };
+                let run = TextRun {
+                    len: 2,
+                    font: window.text_style().font(),
+                    color: crate::black(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                let line = window
+                    .text_system()
+                    .shape_line("AB".into(), px(8.), &[run], None);
+                window.with_content_mask(Some(mask), |window| {
+                    for run in &line.runs {
+                        for glyph in &run.glyphs {
+                            window
+                                .paint_glyph_transformed(
+                                    origin + glyph.position,
+                                    run.font_id,
+                                    glyph.id,
+                                    line.font_size,
+                                    crate::black(),
+                                    transformation,
+                                )
+                                .expect("paint");
+                        }
+                    }
+                });
+            },
+        )
+        .size_full()
+    }
+}
+
+struct Around(Entity<Glyphs>);
+
+impl Render for Around {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.0.clone())
+    }
+}
+
+/// A window drawing [`Glyphs`] in a view of their own, where other text is
+/// rendered with subpixel antialiasing, and the count of the view's renders.
+fn open_glyphs(
+    cx: &mut TestAppContext,
+    origin: Point<Pixels>,
+    transformation: TransformationMatrix,
+) -> (WindowHandle<Around>, Rc<Cell<usize>>) {
+    let renders = Rc::new(Cell::new(0));
+    cx.update(|cx| cx.set_text_rendering_mode(TextRenderingMode::Subpixel));
+    let window = cx.add_window({
+        let renders = renders.clone();
+        move |_, cx| {
+            Around(cx.new(|_| Glyphs {
+                origin,
+                transformation,
+                renders,
+            }))
+        }
+    });
+    (window, renders)
+}
+
+fn glyph_sprites(cx: &mut TestAppContext, window: WindowHandle<Around>) -> Vec<MonochromeSprite> {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.draw(cx).clear(cx);
+        let scene = &window.rendered_frame.scene;
+        assert!(scene.subpixel_sprites.is_empty());
+        assert!(
+            crate::fast::glyph_transform::current(window) == TransformationMatrix::unit(),
+            "the transformation ends with the glyph"
+        );
+        scene.monochrome_sprites.clone()
+    })
+    .unwrap()
+}
+
+fn glyph_box_context() -> TestAppContext {
+    TestAppContext::with_text_system(Arc::new(GlyphBoxTextSystem(NoopTextSystem)))
+}
+
+#[test]
+fn a_glyph_carries_its_own_transformation() {
+    let turn = turn_about(20., std::f32::consts::FRAC_PI_4);
+    let mut cx = glyph_box_context();
+    let (window, _) = open_glyphs(&mut cx, point(px(20.), px(20.)), turn);
+    let sprites = glyph_sprites(&mut cx, window);
+    assert_eq!(sprites.len(), 2);
+    assert!(sprites.iter().all(|sprite| sprite.transformation == turn));
+}
+
+/// Under the unit it is still not a subpixel sprite: [`glyph_sprites`] checks.
+#[test]
+fn a_glyph_at_rest_is_rendered_as_it_is_in_motion() {
+    let mut cx = glyph_box_context();
+    let unit = TransformationMatrix::unit();
+    let (window, _) = open_glyphs(&mut cx, point(px(20.), px(20.)), unit);
+    assert_eq!(glyph_sprites(&mut cx, window).len(), 2);
+}
+
+#[test]
+fn a_glyph_off_its_mask_is_drawn_when_it_is_brought_in() {
+    let mut cx = glyph_box_context();
+    let away = point(px(150.), px(20.));
+    let (window, _) = open_glyphs(&mut cx, away, TransformationMatrix::unit());
+    assert!(glyph_sprites(&mut cx, window).is_empty());
+    let (window, _) = open_glyphs(&mut cx, away, translation(-120. * SCALE, 0.));
+    assert_eq!(glyph_sprites(&mut cx, window).len(), 2);
+}
+
+#[test]
+fn glyphs_drawn_from_last_frame_match_glyphs_drawn_from_scratch() {
+    let turn = turn_about(20., -std::f32::consts::FRAC_PI_2);
+    let mut cx = glyph_box_context();
+    let (window, renders) = open_glyphs(&mut cx, point(px(20.), px(20.)), turn);
+    let first = glyph_sprites(&mut cx, window);
+    assert_eq!((first.len(), renders.get()), (2, 1));
+
+    window.update(&mut cx, |_, _, cx| cx.notify()).unwrap();
+    let reused = glyph_sprites(&mut cx, window);
+    assert_eq!(renders.get(), 1, "their view was drawn from last frame");
+
+    cx.update_window(window.into(), |_, window, _| {
+        window.set_view_retention(false)
+    })
+    .unwrap();
+    let scratch = glyph_sprites(&mut cx, window);
+    assert!(renders.get() > 1, "their view was drawn from scratch");
+    assert_eq!(format!("{reused:?}"), format!("{scratch:?}"));
+    assert_eq!(format!("{first:?}"), format!("{scratch:?}"));
+
+    // A change of the transformation reaches the next frame.
+    let other = turn_about(20., 0.3);
+    window
+        .update(&mut cx, |around, window, cx| {
+            window.set_view_retention(true);
+            around.0.update(cx, |glyphs, cx| {
+                glyphs.transformation = other;
+                cx.notify();
+            });
+        })
+        .unwrap();
+    let sprites = glyph_sprites(&mut cx, window);
+    assert_eq!(sprites.len(), 2);
+    assert!(sprites.iter().all(|sprite| sprite.transformation == other));
 }

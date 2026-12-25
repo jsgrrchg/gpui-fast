@@ -13,9 +13,14 @@
 //! sprite's transformed bounds against its content mask. Emoji (polychrome
 //! sprites, which carry no transformation here), underlines and strikethroughs
 //! are painted untransformed.
+//!
+//! [`Window::paint_glyph_transformed`] paints one glyph with a transformation
+//! of its own, for text whose glyphs do not turn as one line. It is this fork's
+//! (see `FORK.md`), with the name it has in Zui.
 
 use crate::{
-    App, FontId, Pixels, Point, Result, ShapedLine, TextAlign, TransformationMatrix, Window,
+    App, FontId, GlyphId, Hsla, Pixels, Point, Result, ShapedLine, TextAlign, TransformationMatrix,
+    Window,
 };
 
 impl ShapedLine {
@@ -43,6 +48,46 @@ impl ShapedLine {
     ) -> Result<()> {
         window.with_glyph_transformation(transformation, |window| {
             self.paint(origin, line_height, align, align_width, window, cx)
+        })
+    }
+}
+
+impl Window {
+    /// Paints a monochrome glyph as [`Window::paint_glyph`] does, transformed
+    /// by `transformation`, which maps the window's scaled pixels, as a
+    /// sprite's does: to turn or scale a glyph about a point, translate the
+    /// point to the origin, rotate or scale, and translate it back.
+    ///
+    /// The glyph is rasterized once, at `font_size`, whatever the
+    /// transformation, so one that changes every frame adds nothing to the
+    /// atlas. It is rendered without subpixel antialiasing, also under the
+    /// unit transformation, so a glyph that comes to rest looks as it did
+    /// moving. It is still clipped to the content mask.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_glyph_transformed(
+        &mut self,
+        origin: Point<Pixels>,
+        font_id: FontId,
+        glyph_id: GlyphId,
+        font_size: Pixels,
+        color: Hsla,
+        transformation: TransformationMatrix,
+    ) -> Result<()> {
+        self.with_glyph_transformation(transformation, |window| {
+            let rendering = window
+                .glyph_run_rendering(font_id, font_size, color)
+                .grayscale();
+            let content_mask = window.snapped_content_mask();
+            window.paint_glyph_in_run(
+                origin,
+                font_id,
+                glyph_id,
+                font_size,
+                color,
+                rendering,
+                content_mask,
+            )
         })
     }
 }

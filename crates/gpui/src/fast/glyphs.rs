@@ -135,6 +135,16 @@ pub(crate) struct GlyphRunRendering {
     dilation: u8,
 }
 
+impl GlyphRunRendering {
+    /// The same rendering without subpixel antialiasing.
+    pub(crate) fn grayscale(self) -> Self {
+        Self {
+            subpixel_rendering: false,
+            ..self
+        }
+    }
+}
+
 impl Window {
     /// How the glyphs of a run in `font_id` at `font_size` and in `color` are
     /// rendered, which [`Window::paint_glyph_in_run`] takes so that painting a

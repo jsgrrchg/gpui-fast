@@ -1572,7 +1572,7 @@ pub struct Window {
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
     /// Whether the platform window can show subpixel text, read once per frame because some
     /// platforms borrow or lock the window to answer.
-    can_use_subpixel_rendering: bool,
+    pub(crate) can_use_subpixel_rendering: bool,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
     ///

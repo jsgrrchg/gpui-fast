@@ -23,6 +23,7 @@ gpui-fast's API, listed in [`docs/upstream-sync.md`](docs/upstream-sync.md).
 | What | Where | Why |
 |---|---|---|
 | `gpui_tokio` | `crates/gpui_tokio` | Runs Tokio futures as GPUI tasks. A crate of Zed's that neither GPUI's repository nor gpui-fast has; copied from Zui |
+| `ImageSource::evict` | `gpui`: `fast/image_evict.rs` | Lets go of an image's sprite atlas tiles with its asset. After `ImageSource::remove_asset` a window keeps them until it next draws, and an application cannot reach the decoded image to call `App::drop_image` with it |
 
 ## Rules
 

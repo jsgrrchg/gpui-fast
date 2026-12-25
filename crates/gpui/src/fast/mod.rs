@@ -27,6 +27,7 @@ pub(crate) mod em_metrics;
 pub(crate) mod global_id;
 pub(crate) mod glyph_transform;
 pub(crate) mod glyphs;
+pub(crate) mod image_evict;
 pub(crate) mod input_modality;
 pub(crate) mod interactive_text;
 pub(crate) mod interactivity;

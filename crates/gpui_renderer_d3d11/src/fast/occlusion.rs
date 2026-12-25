@@ -30,8 +30,9 @@
 //!
 //! Only the largest few occluders are kept ([`MAX_OCCLUDERS`]). Quads,
 //! shadows, images and untransformed glyphs are culled; a culled batch is
-//! drawn as the runs of primitives left in it. Nothing is culled while a
-//! mask is bound (rounded clip groups), where an occluder's own edge is
+//! drawn as the runs of primitives left in it. Nothing is culled in a scene
+//! with glass, which shows what a later rectangle hides, or while a mask is
+//! bound (rounded clip groups), where an occluder's own edge is
 //! antialiased by the mask.
 
 use std::ops::Range;

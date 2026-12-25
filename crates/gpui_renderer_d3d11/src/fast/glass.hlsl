@@ -1,0 +1,91 @@
+
+// Glass (`fast/glass.rs`). `rounded_clip_shader_build.rs` appends this file to
+// the other shaders.
+
+Texture2D<float4> t_glass: register(t0);
+SamplerState s_glass: register(s0);
+
+// `gpui::GlassPass`.
+cbuffer GlassPass: register(b3) {
+    float2 glass_step;
+    uint glass_radius;
+    uint glass_paired;
+    float4 glass_weights[33];
+};
+
+// `gpui::GlassPanel`.
+cbuffer GlassPanel: register(b4) {
+    float4 glass_bounds;
+    float4 glass_visible;
+    float4 glass_corner_radii;
+    float4 glass_source;
+    float2 glass_viewport;
+    float glass_opacity;
+    float glass_pad;
+};
+
+struct GlassBlurVarying {
+    float4 position: SV_Position;
+    float2 uv: TEXCOORD0;
+};
+
+// One of the two passes of a gaussian blur, over the whole target.
+GlassBlurVarying glass_blur_vertex(uint vertex_id: SV_VertexID) {
+    float2 unit = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    GlassBlurVarying output;
+    output.position = float4(unit * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+    output.uv = unit;
+    return output;
+}
+
+float glass_weight(uint index) {
+    return glass_weights[index / 4u][index % 4u];
+}
+
+float4 glass_blur_fragment(GlassBlurVarying input): SV_Target {
+    float4 sum = t_glass.SampleLevel(s_glass, input.uv, 0) * glass_weight(0u);
+    if (glass_paired != 0u) {
+        [loop] for (uint k = 1u; k <= glass_radius; k += 2u) {
+            float second = glass_weight(k + 1u);
+            float both = glass_weight(k) + second;
+            float2 offset = (float(k) + second / both) * glass_step;
+            sum += (t_glass.SampleLevel(s_glass, input.uv + offset, 0)
+                    + t_glass.SampleLevel(s_glass, input.uv - offset, 0)) * both;
+        }
+    } else {
+        [loop] for (uint i = 1u; i <= glass_radius; i += 1u) {
+            float2 offset = float(i) * glass_step;
+            sum += (t_glass.SampleLevel(s_glass, input.uv + offset, 0)
+                    + t_glass.SampleLevel(s_glass, input.uv - offset, 0)) * glass_weight(i);
+        }
+    }
+    return sum;
+}
+
+float4 glass_vertex(uint vertex_id: SV_VertexID): SV_Position {
+    float2 unit = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    float2 position = lerp(glass_visible.xy, glass_visible.zw, unit) / glass_viewport;
+    return float4(position * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
+}
+
+bool glass_outside_corners(float2 position) {
+    float2 half_size = (glass_bounds.zw - glass_bounds.xy) / 2.0;
+    float2 from_center = position - glass_bounds.xy - half_size;
+    bool right = from_center.x >= 0.0;
+    float top_radius = right ? glass_corner_radii.y : glass_corner_radii.x;
+    float bottom_radius = right ? glass_corner_radii.z : glass_corner_radii.w;
+    float radius = from_center.y >= 0.0 ? bottom_radius : top_radius;
+    float2 into_corner = abs(from_center) - half_size + radius;
+    return into_corner.x > 0.0 && into_corner.y > 0.0 && length(into_corner) > radius;
+}
+
+// Puts the blurred frame back within the panel, in place of what is there: the
+// pipeline blends it by the panel's opacity, and what lies outside the panel's
+// corners or a rounded clip around it is left as it is.
+float4 glass_fragment(float4 position: SV_Position): SV_Target {
+    if (glass_outside_corners(position.xy) || fast_clip_coverage(position.xy) < 0.5) {
+        discard;
+    }
+    float2 uv = (position.xy - glass_source.xy) / (glass_source.zw - glass_source.xy);
+    return t_glass.SampleLevel(s_glass, uv, 0);
+}

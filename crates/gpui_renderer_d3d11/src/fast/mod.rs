@@ -13,6 +13,7 @@ pub mod device_recovery;
 pub(crate) mod draw_state;
 pub(crate) mod dynamic_textures;
 pub(crate) mod frame;
+pub(crate) mod glass;
 pub(crate) mod globals;
 pub(crate) mod layers;
 pub(crate) mod occlusion;
@@ -76,7 +77,11 @@ pub fn set_idle_flush_hook(
     session: &crate::D3D11Session,
     post: impl Fn(Box<dyn FnOnce() -> bool + Send>) + Send + Sync + 'static,
 ) {
-    atlas_pool::install(&session.fast_idle_flush, &session.devices.device_context, post);
+    atlas_pool::install(
+        &session.fast_idle_flush,
+        &session.devices.device_context,
+        post,
+    );
 }
 
 /// The present trace `gpui_windows`' native tests install; `None` outside of them.

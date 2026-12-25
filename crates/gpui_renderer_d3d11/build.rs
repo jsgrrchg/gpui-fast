@@ -8,7 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SHADER_MODULES: [&str; 8] = [
+const SHADER_MODULES: [&str; 10] = [ // with fast::glass
     "quad",
     "opaque_quad",
     "shadow",
@@ -17,6 +17,8 @@ const SHADER_MODULES: [&str; 8] = [
     "monochrome_sprite",
     "subpixel_sprite",
     "polychrome_sprite",
+    "glass_blur", // fast::glass
+    "glass",
 ];
 
 /// Pairs of (entry point suffix, compiled file suffix).

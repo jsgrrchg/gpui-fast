@@ -73,6 +73,84 @@ fn render_div_fixture(cx: &mut gpui::TestAppContext, build: fn() -> gpui::Div) -
 }
 
 #[cfg(feature = "test-support")]
+#[path = "../../../../gpui/src/fast/glass_fixtures.rs"]
+mod glass_tests;
+
+/// Drawn with a depth buffer as a window's frame, and without one as a tile.
+#[cfg(feature = "test-support")]
+fn render_glass(scene: &Scene, side: usize) -> Option<Vec<u8>> {
+    // One device for all of a test's scenes: it draws many.
+    thread_local! {
+        static HARNESS: std::cell::RefCell<Option<Harness>> = std::cell::RefCell::new(Harness::new());
+    }
+    let size = device_size(side as i32, side as i32);
+    HARNESS.with_borrow_mut(|harness| {
+        let harness = harness.as_mut()?;
+        let pixels = harness.render_with_depth(scene, size, rgba(0xffffffff));
+        let flat = harness.render(scene, size, rgba(0xffffffff));
+        assert_same_pixels(&flat, &pixels, side);
+        Some(pixels)
+    })
+}
+
+#[cfg(feature = "test-support")]
+fn render_glass_div(cx: &mut gpui::TestAppContext, build: fn() -> gpui::Div) -> (Vec<u8>, usize) {
+    let mut harness = Harness::new().expect("glass in a clip requires Direct3D or WARP");
+    rounded_clip_tests::render_with(cx, build, |scene, size| {
+        let pixels = harness.render_with_depth(scene, size, rgba(0xffffffff));
+        let flat = harness.render(scene, size, rgba(0xffffffff));
+        assert_same_pixels(&flat, &pixels, size.width.0 as usize);
+        pixels
+    })
+}
+
+/// What an opaque rectangle painted after glass hides still shows through it,
+/// and what changes beside it does too.
+#[cfg(feature = "test-support")]
+#[test]
+fn glass_is_drawn_whole_where_other_frames_are_not() {
+    let Some(mut harness) = Harness::new() else {
+        eprintln!("skipped: no Direct3D 11 device");
+        return;
+    };
+    let scene = |beside: u32| {
+        let mut scene = Scene::default();
+        scene.insert_primitive(quad(sp(0., 0., 1024., 1024.), Hsla::from(rgba(0x101418ff))));
+        scene.insert_primitive(quad(sp(100., 100., 100., 100.), Hsla::from(rgba(beside))));
+        scene.insert_primitive(
+            gpui::glass::Glass {
+                bounds: sp(180., 80., 200., 200.),
+                content_mask: sp(0., 0., 1024., 1024.),
+                corner_radii: Corners::default(),
+                blur_radius: ScaledPixels(12.),
+                opacity: 1.,
+            }
+            .sprite(),
+        );
+        scene.insert_primitive(quad(sp(90., 90., 100., 120.), Hsla::from(rgba(0x40ff40ff))));
+        scene.finish();
+        scene
+    };
+    let extent = device_size(1024, 1024);
+    let white = rgba(0xffffffff);
+    let whole = harness.render_with_depth(&scene(0xff0000ff), extent, white);
+    let blurred = pixel(&whole, 1024, 195, 150);
+    assert!(blurred[0] > 80 && blurred[1] < 40, "{blurred:?}");
+    // `render` culls what is hidden (`skip_occlusion` is off), as on WARP.
+    assert!(!harness.frame.skip_occlusion);
+    let culled = harness.render(&scene(0xff0000ff), extent, white);
+    assert_same_pixels(&culled, &whole, 1024);
+    for beside in [0xff0000ff, 0x0000ffff] {
+        let none = |_| false;
+        let scene = scene(beside);
+        assert!(
+            crate::fast::partial::signatures(&scene, &Default::default(), &none).is_none(),
+            "never made from the last frame"
+        );
+    }
+}
+
+#[cfg(feature = "test-support")]
 #[gpui::test]
 fn rounded_overflow_inside_scroll_tiles_matches_direct_pixels(cx: &mut gpui::TestAppContext) {
     let mut harness =

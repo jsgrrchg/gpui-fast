@@ -1,5 +1,6 @@
 //! Both debug runtime compilation and release FXC compilation consume the
 //! same generated, self-contained shader. Upstream HLSL stays unchanged.
+//! Glass's shaders are added to it.
 
 use std::path::{Path, PathBuf};
 
@@ -137,6 +138,8 @@ float4 fast_clip_color(float4 color, float2 position, bool premultiplied) {{
     return color;
 }}
 {source}
-"#
+{glass}
+"#,
+        glass = include_str!("glass.hlsl"),
     )
 }

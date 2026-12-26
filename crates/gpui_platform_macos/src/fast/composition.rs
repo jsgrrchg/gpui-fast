@@ -30,6 +30,7 @@ use gpui::{
 use gpui_util::collections::{FxHashMap, FxHashSet};
 use objc2::{
     class, msg_send,
+    rc::Retained,
     runtime::{AnyClass, AnyObject, Bool, ClassBuilder, Sel},
     sel,
 };
@@ -1010,13 +1011,57 @@ pub(crate) fn set_composition_order(
     window_state: &Rc<Mutex<MacWindowState>>,
     surfaces: &[PlatformCompositionSurface],
 ) -> Result<()> {
+    let keyboard = unsafe { native_keyboard(window_state) };
     let ordered = order_surfaces(window_state, surfaces);
+    if let Some((window, responder)) = keyboard {
+        unsafe { give_keyboard_back(&window, &responder) };
+    }
     // Once the last cursor view goes, the window draws without
     // `draw_composed`, so GPUIView takes the cursor back here.
     if window_state.lock().fast_composition.cursor_views.is_empty() {
         follow_native_cursor(window_state, None);
     }
     ordered
+}
+
+/// The window and what has its keyboard, when that is a native view or
+/// something within it. AppKit takes the keyboard from a view that leaves its
+/// superview, and [`order_surfaces`] mounts every view again as another opens
+/// or closes.
+unsafe fn native_keyboard(
+    window_state: &Mutex<MacWindowState>,
+) -> Option<(Retained<AnyObject>, Retained<AnyObject>)> {
+    let (root, native_views) = {
+        let state = window_state.lock();
+        let composition = &state.fast_composition;
+        (state.native_view, composition.native_views.clone())
+    };
+    if native_views.is_empty() {
+        return None;
+    }
+    unsafe {
+        let window: Id = msg_send![root.as_ptr(), window];
+        let window = Retained::retain(window)?;
+        let responder: Id = msg_send![&*window, firstResponder];
+        let responder = Retained::retain(responder)?;
+        let is_view: Bool = msg_send![&*responder, isKindOfClass: class!(NSView)];
+        (is_view.as_bool()
+            && belongs_to_native(Retained::as_ptr(&responder).cast_mut(), &native_views))
+        .then_some((window, responder))
+    }
+}
+
+/// Gives `responder` the keyboard of `window` it had before the views were
+/// mounted again, unless it still has it or it left the window. Called with
+/// the window state unlocked: the views told of it may call back into GPUI.
+unsafe fn give_keyboard_back(window: &AnyObject, responder: &AnyObject) {
+    unsafe {
+        let now: Id = msg_send![window, firstResponder];
+        let its_window: Id = msg_send![responder, window];
+        if !ptr::eq(now, responder) && ptr::eq(its_window, window) {
+            let _: Bool = msg_send![window, makeFirstResponder: responder];
+        }
+    }
 }
 
 fn order_surfaces(

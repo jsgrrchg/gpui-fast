@@ -362,6 +362,15 @@ pub trait PlatformSurfaceAttachment {
     fn set_content_origin(&self, _origin: Point<DevicePixels>) -> Result<()> {
         bail!("place the native view within the surface's instead")
     }
+    /// Shows what the embedder changed in the object of
+    /// [`Self::platform_handle`]. On Windows a visual's changes wait for a
+    /// commit of its DirectComposition device, which only GPUI holds, and GPUI
+    /// commits only what it changes itself: call this once content is put in
+    /// the visual, as `ICoreWebView2CompositionController::SetRootVisualTarget`
+    /// does. Elsewhere there is nothing to do.
+    fn commit(&self) -> Result<()> {
+        Ok(())
+    }
     /// Returns the platform attachment object: an `NSView` pointer as `usize`
     /// on macOS, an `IDCompositionVisual` as `windows::core::IUnknown` on
     /// Windows, a `raw_window_handle::RawWindowHandle` on Linux.
@@ -936,6 +945,10 @@ impl PlatformSurfaceAttachment for ManagedPlatformSurface {
 
     fn set_content_origin(&self, origin: Point<DevicePixels>) -> Result<()> {
         self.platform_surface.set_content_origin(origin)
+    }
+
+    fn commit(&self) -> Result<()> {
+        self.platform_surface.commit()
     }
 
     fn platform_handle(&self) -> Result<Box<dyn Any>> {
@@ -1930,8 +1943,10 @@ pub(crate) mod tests {
         Ok(())
     }
 
+    #[derive(Default)]
     struct TestPlatformSurface {
         bounds_writes: Cell<usize>,
+        commits: Cell<usize>,
         fail_next_bounds: Cell<bool>,
         bounds: Cell<Bounds<DevicePixels>>,
         parent_origin: Cell<Point<DevicePixels>>,
@@ -1960,15 +1975,38 @@ pub(crate) mod tests {
             Ok(())
         }
 
+        fn commit(&self) -> Result<()> {
+            self.commits.set(self.commits.get() + 1);
+            Ok(())
+        }
+
         fn platform_handle(&self) -> Result<Box<dyn Any>> {
             Ok(Box::new(()))
         }
     }
 
     #[test]
+    fn content_put_in_a_surface_that_stays_where_it_is_is_committed() {
+        let platform = Rc::new(TestPlatformSurface::default());
+        let composition = WindowCompositionHandle::default();
+        let surface = ManagedPlatformSurface::new(platform.clone(), &composition.0.borrow());
+        surface.set_bounds(Bounds::default()).unwrap();
+        surface.set_visible(true).unwrap();
+        assert_eq!(
+            platform.bounds_writes.get(),
+            0,
+            "nothing of its own changed"
+        );
+        surface.commit().unwrap();
+        assert_eq!(platform.commits.get(), 1);
+        assert!(!composition.0.borrow().geometry_dirty.get());
+    }
+
+    #[test]
     fn managed_composition_surface_tracks_window_geometry_changes() {
         let platform_surface = Rc::new(TestPlatformSurface {
             bounds_writes: Cell::new(0),
+            commits: Cell::new(0),
             fail_next_bounds: Cell::new(false),
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),
@@ -2003,6 +2041,7 @@ pub(crate) mod tests {
         let bounds = Bounds::new(Point::default(), size(DevicePixels(300), DevicePixels(200)));
         let platform = Rc::new(TestPlatformSurface {
             bounds_writes: Cell::new(0),
+            commits: Cell::new(0),
             fail_next_bounds: Cell::new(false),
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),
@@ -2040,6 +2079,7 @@ pub(crate) mod tests {
         let bounds = Bounds::new(Point::default(), size(DevicePixels(600), DevicePixels(400)));
         let platform = Rc::new(TestPlatformSurface {
             bounds_writes: Cell::new(0),
+            commits: Cell::new(0),
             fail_next_bounds: Cell::new(true),
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),
@@ -2297,6 +2337,7 @@ pub(crate) mod tests {
     fn test_platform_surface() -> Rc<TestPlatformSurface> {
         Rc::new(TestPlatformSurface {
             bounds_writes: Cell::new(0),
+            commits: Cell::new(0),
             fail_next_bounds: Cell::new(false),
             bounds: Cell::new(Bounds::default()),
             parent_origin: Cell::new(Point::default()),

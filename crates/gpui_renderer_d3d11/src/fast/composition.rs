@@ -591,6 +591,11 @@ impl PlatformSurfaceAttachment for Portal {
         self.set_bounds(bounds)
     }
 
+    fn commit(&self) -> Result<()> {
+        unsafe { self.state.borrow().comp_device.Commit()? };
+        Ok(())
+    }
+
     fn set_visible(&self, visible: bool) -> Result<()> {
         let state = self.state.borrow();
         if state.visible.get() != visible {

@@ -2,10 +2,9 @@
 //! painted beneath it.
 //!
 //! The frame is drawn up to the panel. The pass ends there; the part of the
-//! frame the blur reaches is copied out and blurred, across and then down, in
-//! a texture half as large a side for a wide blur; and a new pass goes on
-//! from what the frame holds, putting the blurred copy within the panel
-//! before anything else.
+//! frame the blur reaches is shrunk and blurred, across and then down, in two
+//! small textures all panels share; and a new pass goes on from what the frame
+//! holds, putting the blurred copy within the panel before anything else.
 //!
 //! A frame without glass is drawn as if this were not here, in one pass.
 
@@ -14,16 +13,15 @@ use std::ptr::NonNull;
 use anyhow::{Context as _, Result};
 use gpui::{
     Scene,
-    glass::{Glass, GlassBlur, GlassTextures, GlassUse, is_glass_texture},
+    glass::{Glass, GlassBlur, GlassUse, is_glass_texture},
 };
 use objc2::{rc::Retained, runtime::ProtocolObject};
 use objc2_foundation::NSString;
 use objc2_metal::{
-    MTLBlendFactor, MTLBlitCommandEncoder, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder,
-    MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType,
-    MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
-    MTLRenderPipelineState, MTLScissorRect, MTLSize, MTLStorageMode, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage,
+    MTLBlendFactor, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLDevice, MTLLibrary,
+    MTLLoadAction, MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLScissorRect,
+    MTLStorageMode, MTLStoreAction, MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_quartz_core::CAMetalLayer;
 
@@ -41,13 +39,11 @@ pub(crate) struct GlassState {
 /// The textures a panel is blurred in, which the next one uses again.
 #[derive(Clone)]
 struct Scratch {
-    sizes: GlassTextures,
-    /// The part of the frame, copied.
-    copy: Retained<ProtocolObject<dyn MTLTexture>>,
+    size: [u32; 2],
+    /// The part of the frame, shrunk, and in the end blurred.
+    blurred: Retained<ProtocolObject<dyn MTLTexture>>,
     /// Blurred across.
     across: Retained<ProtocolObject<dyn MTLTexture>>,
-    /// Blurred across and down.
-    blurred: Retained<ProtocolObject<dyn MTLTexture>>,
 }
 
 /// A panel's blurred frame, ready to be drawn.
@@ -56,8 +52,8 @@ pub(crate) struct Blurred {
     texture: Retained<ProtocolObject<dyn MTLTexture>>,
 }
 
-/// Has the drawables of `layer` be such that a frame with glass can be copied
-/// from. They are not at first: Core Animation can then present them with less
+/// Has the drawables of `layer` be such that a frame with glass can be
+/// sampled. They are not at first: Core Animation can then present them with less
 /// work.
 pub(crate) fn before_drawable(layer: &CAMetalLayer, scene: &Scene) {
     if layer.framebufferOnly() && !gpui::glass::quads_before_glass(scene).is_empty() {
@@ -102,8 +98,7 @@ impl GlassState {
             return None;
         }
         let size = [frame.width() as u32, frame.height() as u32];
-        let kept = self.scratch.as_ref().map(|scratch| scratch.sizes);
-        GlassBlur::new(glass, size, kept)
+        GlassBlur::new(glass, size, &mut self.glass_use)
     }
 
     /// Blurs what `frame` holds as `blur` says, between two passes.
@@ -114,57 +109,19 @@ impl GlassState {
         frame: &ProtocolObject<dyn MTLTexture>,
         blur: GlassBlur,
     ) -> Result<Blurred> {
-        self.glass_use.note();
         let scratch = match &self.scratch {
-            Some(scratch) if scratch.sizes == blur.textures => scratch.clone(),
+            Some(scratch) if scratch.size == blur.textures => scratch.clone(),
             _ => self
                 .scratch
                 .insert(Scratch::new(device, blur.textures)?)
                 .clone(),
         };
 
-        let blit = command_buffer
-            .blitCommandEncoder()
-            .context("creating glass blit encoder")?;
-        // SAFETY: both textures are of the same format, have one slice and one
-        // level, and hold the region: `GlassBlur` keeps it within the frame.
-        unsafe {
-            blit.copyFromTexture_sourceSlice_sourceLevel_sourceOrigin_sourceSize_toTexture_destinationSlice_destinationLevel_destinationOrigin(
-                frame,
-                0,
-                0,
-                MTLOrigin {
-                    x: blur.origin[0] as usize,
-                    y: blur.origin[1] as usize,
-                    z: 0,
-                },
-                MTLSize {
-                    width: blur.textures.copy[0] as usize,
-                    height: blur.textures.copy[1] as usize,
-                    depth: 1,
-                },
-                &scratch.copy,
-                0,
-                0,
-                MTLOrigin { x: 0, y: 0, z: 0 },
-            );
-        }
-        blit.endEncoding();
-
-        for (pass, from, to, region) in [
-            (
-                &blur.across,
-                &scratch.copy,
-                &scratch.across,
-                blur.across_region,
-            ),
-            (
-                &blur.down,
-                &scratch.across,
-                &scratch.blurred,
-                blur.down_region,
-            ),
-        ] {
+        let (blurred, across) = (&*scratch.blurred, &*scratch.across);
+        for ((from, to), (pass, region)) in [(frame, blurred), (blurred, across), (across, blurred)]
+            .into_iter()
+            .zip(&blur.passes)
+        {
             let descriptor = MTLRenderPassDescriptor::new();
             // SAFETY: Index zero is within the render pass's color attachment array.
             let color = unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) };
@@ -236,27 +193,25 @@ impl GlassState {
 }
 
 impl Scratch {
-    fn new(device: &ProtocolObject<dyn MTLDevice>, sizes: GlassTextures) -> Result<Self> {
-        let texture = |size: [u32; 2], usage| {
+    fn new(device: &ProtocolObject<dyn MTLDevice>, size: [u32; 2]) -> Result<Self> {
+        let texture = || {
             let descriptor = MTLTextureDescriptor::new();
-            // SAFETY: The size is not empty, nor larger than a frame's.
+            // SAFETY: The size is not empty, nor larger than a device can make.
             unsafe {
                 descriptor.setWidth(size[0] as usize);
                 descriptor.setHeight(size[1] as usize);
             }
             descriptor.setPixelFormat(FORMAT);
-            descriptor.setUsage(usage);
+            descriptor.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
             descriptor.setStorageMode(MTLStorageMode::Private);
             device
                 .newTextureWithDescriptor(&descriptor)
                 .context("allocating glass texture")
         };
-        let blurred = MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead;
         Ok(Self {
-            sizes,
-            copy: texture(sizes.copy, MTLTextureUsage::ShaderRead)?,
-            across: texture(sizes.blurred, blurred)?,
-            blurred: texture(sizes.blurred, blurred)?,
+            size,
+            blurred: texture()?,
+            across: texture()?,
         })
     }
 }

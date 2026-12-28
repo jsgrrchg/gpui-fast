@@ -2,18 +2,17 @@
 //! painted beneath it.
 //!
 //! The frame is drawn up to the panel. The pass ends there; the part of the
-//! frame the blur reaches is copied out and blurred, across and then down, in
-//! a texture half as large a side for a wide blur; and a new pass goes on
-//! from what the frame holds, putting the blurred copy within the panel
-//! before anything else.
+//! frame the blur reaches is shrunk and blurred, across and then down, in two
+//! small textures all panels share; and a new pass goes on from what the frame
+//! holds, putting the blurred copy within the panel before anything else.
 //!
 //! A frame without glass is drawn as if this were not here, in one pass. A
-//! window's own texture may not be copied from: a frame with glass is then
-//! drawn into one that may, and copied to the window's at the end.
+//! window's own texture may not be sampled: a frame with glass is then drawn
+//! into one that may, and copied to the window's at the end.
 
 use std::cell::RefCell;
 
-use gpui::glass::{Glass, GlassBlur, GlassPanel, GlassPass, GlassTextures, GlassUse};
+use gpui::glass::{Glass, GlassBlur, GlassPanel, GlassPass, GlassUse};
 
 use crate::fast::frame::FrameTarget;
 
@@ -29,7 +28,7 @@ struct State {
     uniforms: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     used: usize,
     scratch: Option<Scratch>,
-    copyable: Option<Copyable>,
+    readable: Option<Readable>,
     glass_use: GlassUse,
 }
 
@@ -43,18 +42,16 @@ struct Pipelines {
 /// The textures a panel is blurred in, which the next one uses again.
 #[derive(Clone)]
 struct Scratch {
-    sizes: GlassTextures,
-    /// The part of the frame, copied.
-    copy: wgpu::Texture,
-    copy_view: wgpu::TextureView,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    /// The part of the frame, shrunk, and in the end blurred.
+    blurred: wgpu::TextureView,
     /// Blurred across.
     across: wgpu::TextureView,
-    /// Blurred across and down.
-    blurred: wgpu::TextureView,
 }
 
-/// What the frame is drawn into when its own texture cannot be copied from.
-struct Copyable {
+/// What the frame is drawn into when its own texture cannot be sampled.
+struct Readable {
     texture: wgpu::Texture,
     view: wgpu::TextureView,
     blitter: wgpu::util::TextureBlitter,
@@ -74,57 +71,53 @@ impl GlassState {
         state.used = 0;
         if state.glass_use.begin_frame() {
             state.scratch = None;
-            state.copyable = None;
+            state.readable = None;
         }
     }
 
     /// The view to draw a frame with glass into in place of `view`, or `None`
-    /// if `view`'s texture can be copied from. What is drawn into it is to be
+    /// if `view`'s texture can be sampled. What is drawn into it is to be
     /// passed on with [`Self::present`].
-    pub(crate) fn copyable(
+    pub(crate) fn readable(
         &self,
         target: &FrameTarget,
         view: &wgpu::TextureView,
     ) -> Option<wgpu::TextureView> {
         let texture = view.texture();
-        if texture.usage().contains(wgpu::TextureUsages::COPY_SRC) {
+        if texture
+            .usage()
+            .contains(wgpu::TextureUsages::TEXTURE_BINDING)
+        {
             return None;
         }
         let state = &mut *self.0.borrow_mut();
         let size = [texture.width(), texture.height()];
-        let kept = state.copyable.as_ref().is_some_and(|kept| {
+        let kept = state.readable.as_ref().is_some_and(|kept| {
             [kept.texture.width(), kept.texture.height()] == size
                 && kept.texture.format() == target.format
         });
         if !kept {
-            let texture = create_texture(
-                target,
-                "glass_frame",
-                size,
-                wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-            );
-            state.copyable = Some(Copyable {
+            let texture = create_texture(target, "glass_frame", size);
+            state.readable = Some(Readable {
                 view: texture.create_view(&Default::default()),
                 texture,
                 blitter: wgpu::util::TextureBlitter::new(target.device, target.format),
             });
         }
-        state.copyable.as_ref().map(|kept| kept.view.clone())
+        state.readable.as_ref().map(|kept| kept.view.clone())
     }
 
-    /// Copies what was drawn into [`Self::copyable`]'s view to `view`.
+    /// Copies what was drawn into [`Self::readable`]'s view to `view`.
     pub(crate) fn present(
         &self,
         target: &FrameTarget,
         encoder: &mut wgpu::CommandEncoder,
         view: &wgpu::TextureView,
     ) {
-        if let Some(copyable) = &self.0.borrow().copyable {
-            copyable
+        if let Some(readable) = &self.0.borrow().readable {
+            readable
                 .blitter
-                .copy(target.device, encoder, &copyable.view, view);
+                .copy(target.device, encoder, &readable.view, view);
         }
     }
 
@@ -134,19 +127,13 @@ impl GlassState {
         &self,
         target: &FrameTarget,
         encoder: &mut wgpu::CommandEncoder,
-        frame: &wgpu::Texture,
+        frame: &wgpu::TextureView,
         glass: &Glass,
         texture_group: &impl Fn(&str, &wgpu::TextureView) -> wgpu::BindGroup,
     ) -> Option<Blurred> {
         let state = &mut *self.0.borrow_mut();
-        let frame_size = [frame.width(), frame.height()];
-        let kept = state
-            .scratch
-            .as_ref()
-            .filter(|scratch| scratch.copy.format() == target.format)
-            .map(|scratch| scratch.sizes);
-        let blur = GlassBlur::new(glass, frame_size, kept)?;
-        state.glass_use.note();
+        let frame_size = [frame.texture().width(), frame.texture().height()];
+        let blur = GlassBlur::new(glass, frame_size, &mut state.glass_use)?;
         if state
             .pipelines
             .as_ref()
@@ -155,43 +142,24 @@ impl GlassState {
             state.pipelines = Some(Pipelines::new(target));
         }
         let scratch = match &state.scratch {
-            Some(scratch) if kept == Some(blur.textures) => scratch.clone(),
+            Some(scratch) if scratch.size == blur.textures && scratch.format == target.format => {
+                scratch.clone()
+            }
             _ => state
                 .scratch
                 .insert(Scratch::new(target, blur.textures))
                 .clone(),
         };
 
-        encoder.copy_texture_to_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: frame,
-                mip_level: 0,
-                origin: wgpu::Origin3d {
-                    x: blur.origin[0],
-                    y: blur.origin[1],
-                    z: 0,
-                },
-                aspect: wgpu::TextureAspect::All,
-            },
-            scratch.copy.as_image_copy(),
-            scratch.copy.size(),
-        );
-        for (label, pass, from, to, region) in [
-            (
-                "glass_across_pass",
-                &blur.across,
-                &scratch.copy_view,
-                &scratch.across,
-                blur.across_region,
-            ),
-            (
-                "glass_down_pass",
-                &blur.down,
-                &scratch.across,
-                &scratch.blurred,
-                blur.down_region,
-            ),
-        ] {
+        let (blurred, across) = (&scratch.blurred, &scratch.across);
+        for ((label, from, to), (pass, region)) in [
+            ("glass_shrink_pass", frame, blurred),
+            ("glass_across_pass", blurred, across),
+            ("glass_down_pass", across, blurred),
+        ]
+        .into_iter()
+        .zip(&blur.passes)
+        {
             let uniforms = state.uniforms(target, pass.as_bytes());
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
@@ -209,7 +177,7 @@ impl GlassState {
             pass.set_pipeline(&state.pipelines.as_ref()?.blur);
             pass.set_bind_group(0, &uniforms, &[]);
             pass.set_bind_group(1, &texture_group("glass_bind_group", from), &[]);
-            let [left, top, right, bottom] = region;
+            let [left, top, right, bottom] = *region;
             pass.set_scissor_rect(left, top, right - left, bottom - top);
             pass.draw(0..4, 0..1);
         }
@@ -269,28 +237,13 @@ impl State {
 }
 
 impl Scratch {
-    fn new(target: &FrameTarget, sizes: GlassTextures) -> Self {
-        let copy = create_texture(
-            target,
-            "glass_copy",
-            sizes.copy,
-            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-        );
-        let blurred = |label| {
-            create_texture(
-                target,
-                label,
-                sizes.blurred,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            )
-            .create_view(&Default::default())
-        };
+    fn new(target: &FrameTarget, size: [u32; 2]) -> Self {
+        let texture = |label| create_texture(target, label, size).create_view(&Default::default());
         Self {
-            sizes,
-            copy_view: copy.create_view(&Default::default()),
-            copy,
-            across: blurred("glass_across"),
-            blurred: blurred("glass_blurred"),
+            size,
+            format: target.format,
+            blurred: texture("glass_blurred"),
+            across: texture("glass_across"),
         }
     }
 }
@@ -406,12 +359,7 @@ fn panel_shader() -> String {
     )
 }
 
-fn create_texture(
-    target: &FrameTarget,
-    label: &str,
-    size: [u32; 2],
-    usage: wgpu::TextureUsages,
-) -> wgpu::Texture {
+fn create_texture(target: &FrameTarget, label: &str, size: [u32; 2]) -> wgpu::Texture {
     target.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
@@ -423,7 +371,7 @@ fn create_texture(
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: target.format,
-        usage,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
         texture_binding_view_dimension: None,
     })

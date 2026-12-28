@@ -146,7 +146,7 @@ fn render_glass(scene: &Scene, side: usize) -> Option<Vec<u8>> {
     HARNESS.with_borrow_mut(|harness| {
         let harness = harness.as_mut()?;
         let pixels = harness.render(scene, size, rgba(0xffffffff));
-        // A texture that cannot be copied from, as a window's, and the next frame
+        // A texture that can be sampled, as a window's may be, and the next frame
         // drawn with what the last one left.
         let again = harness.render_through_a_window(scene, size, rgba(0xffffffff));
         assert_same_pixels(&again, &pixels, side);

@@ -9,8 +9,9 @@ SamplerState s_glass: register(s0);
 cbuffer GlassPass: register(b3) {
     float2 glass_step;
     uint glass_radius;
-    uint glass_paired;
-    float4 glass_weights[33];
+    uint glass_pass_pad;
+    float4 glass_pass_source;
+    float4 glass_weights[17];
 };
 
 // `gpui::GlassPanel`.
@@ -29,7 +30,8 @@ struct GlassBlurVarying {
     float2 uv: TEXCOORD0;
 };
 
-// One of the two passes of a gaussian blur, over the whole target.
+// One of the three passes that blur what is beneath the panel, over the whole
+// target: the one that shrinks the frame, and those of a gaussian.
 GlassBlurVarying glass_blur_vertex(uint vertex_id: SV_VertexID) {
     float2 unit = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
     GlassBlurVarying output;
@@ -43,21 +45,21 @@ float glass_weight(uint index) {
 }
 
 float4 glass_blur_fragment(GlassBlurVarying input): SV_Target {
-    float4 sum = t_glass.SampleLevel(s_glass, input.uv, 0) * glass_weight(0u);
-    if (glass_paired != 0u) {
-        [loop] for (uint k = 1u; k <= glass_radius; k += 2u) {
-            float second = glass_weight(k + 1u);
-            float both = glass_weight(k) + second;
-            float2 offset = (float(k) + second / both) * glass_step;
-            sum += (t_glass.SampleLevel(s_glass, input.uv + offset, 0)
-                    + t_glass.SampleLevel(s_glass, input.uv - offset, 0)) * both;
-        }
-    } else {
-        [loop] for (uint i = 1u; i <= glass_radius; i += 1u) {
-            float2 offset = float(i) * glass_step;
-            sum += (t_glass.SampleLevel(s_glass, input.uv + offset, 0)
-                    + t_glass.SampleLevel(s_glass, input.uv - offset, 0)) * glass_weight(i);
-        }
+    float2 uv = glass_pass_source.xy + input.uv * glass_pass_source.zw;
+    if (glass_radius == 0u) {
+        float2 other = float2(glass_step.x, -glass_step.y);
+        return (t_glass.SampleLevel(s_glass, uv + glass_step, 0)
+                + t_glass.SampleLevel(s_glass, uv - glass_step, 0)
+                + t_glass.SampleLevel(s_glass, uv + other, 0)
+                + t_glass.SampleLevel(s_glass, uv - other, 0)) * 0.25;
+    }
+    float4 sum = t_glass.SampleLevel(s_glass, uv, 0) * glass_weight(0u);
+    [loop] for (uint k = 1u; k <= glass_radius; k += 2u) {
+        float second = glass_weight(k + 1u);
+        float both = glass_weight(k) + second;
+        float2 offset = (float(k) + second / both) * glass_step;
+        sum += (t_glass.SampleLevel(s_glass, uv + offset, 0)
+                + t_glass.SampleLevel(s_glass, uv - offset, 0)) * both;
     }
     return sum;
 }

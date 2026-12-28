@@ -133,9 +133,16 @@ fn glass_shows_what_is_beneath_it_blurred() {
     let Some(beneath) = drawn(paint_ground) else {
         return;
     };
-    // The widest ones are blurred in a smaller texture. A panel at the frame's
+    // The widest ones are blurred in smaller textures. A panel at the frame's
     // corner has less around it.
-    for (sigma, tolerance) in [(1., 2.), (4., 2.), (12., 2.), (20., 3.), (48., 3.)] {
+    for (sigma, tolerance) in [
+        (1., 2.),
+        (4., 2.),
+        (12., 2.),
+        (20., 3.),
+        (32., 3.),
+        (48., 3.),
+    ] {
         for (left, top) in [(30, 40), (0, 0), (90, 80)] {
             let actual = drawn(|scene| {
                 paint_ground(scene);
@@ -303,6 +310,53 @@ fn glass_over_glass_blurs_it() {
         assert_glass(&actual, &beneath, 8., 2., |x, y| {
             within(x, y, left, top, 30, 60)
         });
+    }
+}
+
+/// The panels of a frame are blurred in the same textures, one after the
+/// other, each a part of them of its own size; and what changes beneath them
+/// shows in the frame it changes in.
+#[test]
+fn glass_shares_its_textures_with_the_glass_before_it() {
+    let panels = [
+        (rect(4., 4., 150., 40.), 40.),
+        (rect(100., 60., 20., 90.), 4.),
+        (rect(10., 60., 60., 90.), 20.),
+        (rect(130., 60., 30., 100.), 33.),
+    ];
+    for color in [0xff0000ff, 0x00ffffff] {
+        let ground = |scene: &mut Scene| {
+            paint_ground(scene);
+            quad(scene, rect(0., 44., 160., 30.), color);
+        };
+        let Some(beneath) = drawn(ground) else {
+            return;
+        };
+        // Alone, and after others that are painted over since.
+        for (index, (panel, sigma)) in panels.into_iter().enumerate() {
+            let alone = drawn(|scene| {
+                ground(scene);
+                scene.insert_primitive(glass(panel, sigma).sprite());
+            })
+            .unwrap();
+            let left = panel.left().0 as usize;
+            let top = panel.top().0 as usize;
+            let (width, height) = (panel.size.width.0 as usize, panel.size.height.0 as usize);
+            assert_glass(&alone, &beneath, sigma, 3., |x, y| {
+                within(x, y, left, top, width, height)
+            });
+            let after_others = drawn(|scene| {
+                ground(scene);
+                for (other, sigma) in panels.into_iter().skip(index + 1) {
+                    scene.insert_primitive(glass(other, sigma).sprite());
+                }
+                quad(scene, everywhere(), 0x203040ff);
+                ground(scene);
+                scene.insert_primitive(glass(panel, sigma).sprite());
+            })
+            .unwrap();
+            assert!(alone == after_others, "panel {index}");
+        }
     }
 }
 

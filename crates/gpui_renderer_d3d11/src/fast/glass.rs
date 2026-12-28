@@ -2,9 +2,10 @@
 //! painted beneath it.
 //!
 //! The frame is drawn up to the panel. The part of it the blur reaches is
-//! then copied out and blurred, across and then down, in a texture half as
-//! large a side for a wide blur; and the blurred copy is put within the panel
-//! before anything else is drawn, with nothing in the depth buffer.
+//! then copied out, as a window's own texture may not be sampled, and shrunk
+//! and blurred, across and then down, in two small textures all panels share;
+//! and the blurred copy is put within the panel before anything else is drawn,
+//! with nothing in the depth buffer.
 //!
 //! In a window of several surfaces (`fast::composition`), what a surface above
 //! the base one paints is laid over the base one's frame before it is blurred:
@@ -20,7 +21,7 @@
 use std::slice;
 
 use anyhow::{Context as _, Result};
-use gpui::glass::{Glass, GlassBlur, GlassPanel, GlassPass, GlassTextures, GlassUse};
+use gpui::glass::{Glass, GlassBlur, GlassPanel, GlassPass, GlassUse};
 use windows::Win32::{
     Foundation::RECT,
     Graphics::{
@@ -94,16 +95,16 @@ struct Texture {
 
 /// The textures a panel is blurred in, which the next one uses again.
 struct Scratch {
-    sizes: GlassTextures,
-    /// The part of the frame, copied.
-    copy: Texture,
+    size: [u32; 2],
+    /// The part of the frame, copied, and the size of the copy.
+    copy: Option<([u32; 2], Texture)>,
     /// The part of a surface above the base one, to lay over the base one's
     /// in `copy`.
     above: Option<Texture>,
+    /// The part of the frame, shrunk, and in the end blurred.
+    blurred: Texture,
     /// Blurred across.
     across: Texture,
-    /// Blurred across and down.
-    blurred: Texture,
 }
 
 impl GlassState {
@@ -138,17 +139,18 @@ pub(crate) fn draw(target: &Target<'_>, frame: &mut FrameState, glass: &Glass) -
     let mut desc = D3D11_TEXTURE2D_DESC::default();
     // SAFETY: a query on a live texture.
     unsafe { texture.GetDesc(&mut desc) };
-    let kept = frame.glass.scratch.as_ref().map(|scratch| scratch.sizes);
-    let Some(blur) = GlassBlur::new(glass, [desc.Width, desc.Height], kept) else {
+    let size = [desc.Width, desc.Height];
+    let Some(mut blur) = GlassBlur::new(glass, size, &mut frame.glass.glass_use) else {
         return Ok(());
     };
-    frame.glass.glass_use.note();
     // Everything below binds behind the draw state's back, and textures bound
     // to the shaders may be about to be drawn into.
     frame.state.unbind_textures(context);
     frame.state.forget();
 
-    let result = frame.glass.blur(target.device, context, &texture, &blur);
+    let result = frame
+        .glass
+        .blur(target.device, context, &texture, &mut blur);
     let whole = D3D11_VIEWPORT {
         MinDepth: 0.,
         MaxDepth: 1.,
@@ -181,38 +183,49 @@ impl GlassState {
         device: &ID3D11Device,
         context: &ID3D11DeviceContext,
         texture: &ID3D11Texture2D,
-        blur: &GlassBlur,
+        blur: &mut GlassBlur,
     ) -> Result<()> {
         let pipelines = match &self.pipelines {
             Some(pipelines) => pipelines,
             None => self.pipelines.insert(Pipelines::new(device)?),
         };
         let scratch = match &mut self.scratch {
-            Some(scratch) if scratch.sizes == blur.textures => scratch,
+            Some(scratch) if scratch.size == blur.textures => scratch,
             _ => self.scratch.insert(Scratch::new(device, blur.textures)?),
         };
-        let [left, top] = blur.origin;
-        let [width, height] = blur.textures.copy;
+        let copy = blur.copy_first(scratch.copy.as_ref().map(|(size, _)| *size));
+        if scratch
+            .copy
+            .as_ref()
+            .is_none_or(|(size, _)| *size != copy.texture)
+        {
+            scratch.above = None;
+            let texture = Texture::new(device, copy.texture, true)?;
+            scratch.copy = Some((copy.texture, texture));
+        }
+        let [left, top, right, bottom] = copy.from;
+        let [x, y] = copy.to;
         // The base surface's frame is as large as the window, as `texture` is.
         let beneath = self.beneath.as_ref();
         if beneath.is_some() && scratch.above.is_none() {
-            scratch.above = Some(Texture::new(device, blur.textures.copy, false)?);
+            scratch.above = Some(Texture::new(device, copy.texture, false)?);
         }
         let above = scratch.above.as_ref().filter(|_| beneath.is_some());
+        let (_, copied) = scratch.copy.as_ref().context("glass copy missing")?;
         let copies = [
-            Some((beneath.unwrap_or(texture), &scratch.copy)),
+            Some((beneath.unwrap_or(texture), copied)),
             above.map(|above| (texture, above)),
         ];
         // SAFETY: Direct3D calls on the device's thread with live objects; the
-        // box lies within the frame and fills the copy.
+        // box lies within the frame, and in the copy from `x` and `y` on.
         unsafe {
             context.OMSetRenderTargets(None, None);
             for (from, to) in copies.into_iter().flatten() {
                 context.CopySubresourceRegion(
                     &to.texture,
                     0,
-                    0,
-                    0,
+                    x,
+                    y,
                     0,
                     from,
                     0,
@@ -220,8 +233,8 @@ impl GlassState {
                         left,
                         top,
                         front: 0,
-                        right: left + width,
-                        bottom: top + height,
+                        right,
+                        bottom,
                         back: 1,
                     }),
                 );
@@ -236,33 +249,19 @@ impl GlassState {
         if let Some(above) = above {
             // SAFETY: as above.
             unsafe { context.OMSetBlendState(&pipelines.over, None, u32::MAX) };
-            let [width, height] = blur.textures.copy;
-            pipelines.pass(
-                context,
-                &unblurred(),
-                above,
-                &scratch.copy,
-                [width, height],
-                [0, 0, width, height],
-            )?;
+            let region = [x, y, x + right - left, y + bottom - top];
+            let pass = GlassPass::unblurred();
+            pipelines.pass(context, &pass, above, copied, copy.texture, region)?;
         }
         // SAFETY: as above.
         unsafe { context.OMSetBlendState(None, None, u32::MAX) };
-        for (pass, from, to, region) in [
-            (
-                &blur.across,
-                &scratch.copy,
-                &scratch.across,
-                blur.across_region,
-            ),
-            (
-                &blur.down,
-                &scratch.across,
-                &scratch.blurred,
-                blur.down_region,
-            ),
-        ] {
-            pipelines.pass(context, pass, from, to, blur.textures.blurred, region)?;
+        let (blurred, across) = (&scratch.blurred, &scratch.across);
+        for ((from, to), (pass, region)) in
+            [(copied, blurred), (blurred, across), (across, blurred)]
+                .into_iter()
+                .zip(&blur.passes)
+        {
+            pipelines.pass(context, pass, from, to, blur.textures, *region)?;
         }
         Ok(())
     }
@@ -284,18 +283,6 @@ impl GlassState {
         }
         Ok(())
     }
-}
-
-/// A pass that takes each pixel as it is.
-fn unblurred() -> GlassPass {
-    let mut pass = GlassPass {
-        step: [0.; 2],
-        radius: 0,
-        paired: 0,
-        weights: [[0.; 4]; _],
-    };
-    pass.weights[0][0] = 1.;
-    pass
 }
 
 impl Pipelines {
@@ -414,13 +401,13 @@ impl Pipelines {
 }
 
 impl Scratch {
-    fn new(device: &ID3D11Device, sizes: GlassTextures) -> Result<Self> {
+    fn new(device: &ID3D11Device, size: [u32; 2]) -> Result<Self> {
         Ok(Self {
-            sizes,
-            copy: Texture::new(device, sizes.copy, true)?,
+            size,
+            copy: None,
             above: None,
-            across: Texture::new(device, sizes.blurred, true)?,
-            blurred: Texture::new(device, sizes.blurred, true)?,
+            blurred: Texture::new(device, size, true)?,
+            across: Texture::new(device, size, true)?,
         })
     }
 }

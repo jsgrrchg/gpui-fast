@@ -1,16 +1,17 @@
-// One of the two passes of a gaussian blur, over the whole target: across,
-// from what the frame holds into a smaller texture, and then down.
+// One of the three passes that blur what is beneath a panel of glass: the one
+// that shrinks the frame, and those of a gaussian, across and then down.
 
 struct Blur {
     // Where the next sample lies, in texture coordinates.
     step: vec2<f32>,
-    // How many samples the kernel takes on each side.
+    // How many samples the kernel takes on each side. None shrinks.
     radius: u32,
-    // Whether consecutive samples are a texel apart, and so can be taken in
-    // pairs, the sampler weighing them.
-    paired: u32,
+    pad: u32,
+    // What the whole of the target stands for in the texture read: where it
+    // starts, and its size, in texture coordinates.
+    source: vec4<f32>,
     // The kernel from its middle outwards: it is symmetric, and adds up to 1.
-    weights: array<vec4<f32>, 33>,
+    weights: array<vec4<f32>, 17>,
 };
 
 @group(0) @binding(0) var<uniform> blur: Blur;
@@ -47,19 +48,19 @@ fn sample(uv: vec2<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_glass_blur(input: Varying) -> @location(0) vec4<f32> {
-    var sum = sample(input.uv) * weight(0u);
-    if (blur.paired != 0u) {
-        for (var k = 1u; k <= blur.radius; k += 2u) {
-            let far = weight(k + 1u);
-            let both = weight(k) + far;
-            let offset = (f32(k) + far / both) * blur.step;
-            sum += (sample(input.uv + offset) + sample(input.uv - offset)) * both;
-        }
-        return sum;
+    let uv = blur.source.xy + input.uv * blur.source.zw;
+    if (blur.radius == 0u) {
+        let other = vec2<f32>(blur.step.x, -blur.step.y);
+        return (sample(uv + blur.step) + sample(uv - blur.step)
+            + sample(uv + other) + sample(uv - other)) * 0.25;
     }
-    for (var k = 1u; k <= blur.radius; k += 1u) {
-        let offset = f32(k) * blur.step;
-        sum += (sample(input.uv + offset) + sample(input.uv - offset)) * weight(k);
+    var sum = sample(uv) * weight(0u);
+    // The sampler weighs the two samples of each pair, a texel apart.
+    for (var k = 1u; k <= blur.radius; k += 2u) {
+        let far = weight(k + 1u);
+        let both = weight(k) + far;
+        let offset = (f32(k) + far / both) * blur.step;
+        sum += (sample(uv + offset) + sample(uv - offset)) * both;
     }
     return sum;
 }

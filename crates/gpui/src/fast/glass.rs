@@ -18,6 +18,9 @@
 //!   it, or past what the panel is clipped to ([`order_bounds`]). A panel
 //!   painted over another one's surroundings, or over another one, blurs it
 //!   as drawn.
+//! - Within a layer, whose primitives share one place in the drawing order,
+//!   glass has its own: it cuts the layer in two, what was painted before it
+//!   and what was painted after it (`fast::layer_primitives`).
 //! - The renderers draw a scene's opaque rectangles before the rest of it,
 //!   front to back. They do so between one panel and the next, not to blur
 //!   what is painted later.
@@ -108,15 +111,19 @@ pub fn is_glass_texture(texture: AtlasTextureId) -> bool {
     texture == GLASS_TEXTURE
 }
 
+/// Whether `primitive` is glass.
+#[inline]
+pub(crate) fn is_glass(primitive: &Primitive) -> bool {
+    matches!(primitive, Primitive::PolychromeSprite(sprite) if is_glass_texture(sprite.tile.texture_id))
+}
+
 /// What `primitive` takes its place in the drawing order by: what it draws,
 /// and for glass what it reads too, which its content mask does not clip.
 #[inline]
 pub(crate) fn order_bounds(primitive: &Primitive) -> Bounds<ScaledPixels> {
     let clipped = primitive.clipped_bounds();
     match primitive {
-        Primitive::PolychromeSprite(sprite)
-            if is_glass_texture(sprite.tile.texture_id) && !clipped.is_empty() =>
-        {
+        Primitive::PolychromeSprite(sprite) if is_glass(primitive) && !clipped.is_empty() => {
             sprite.bounds
         }
         _ => clipped,
@@ -134,8 +141,8 @@ impl Window {
     /// What is painted after it is painted over it, usually a translucent
     /// fill and a border first. It fades with the element's opacity.
     ///
-    /// Within [`Window::paint_layer`], whose primitives are drawn by kind and
-    /// not in the order they are painted, it belongs in a layer of its own.
+    /// So it is within [`Window::paint_layer`] too, whose primitives are
+    /// otherwise drawn by kind and not in the order they are painted.
     ///
     /// This method should only be called as part of the paint phase of element drawing.
     pub fn paint_backdrop_blur(

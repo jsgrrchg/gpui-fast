@@ -27,7 +27,42 @@ pub(super) fn record(
     }
 }
 
+/// If `primitive` is glass, ends the layers being painted at it: what they
+/// hold by then takes its place in the drawing order, and what is painted
+/// after the glass takes a later one, as if in layers of its own. A layer is
+/// drawn by kind, which would draw all its quads beneath the glass and its
+/// images over it, whichever was painted first. Returns whether it is glass,
+/// which then goes in no layer.
+#[inline]
+pub(super) fn cut_at_glass(scene: &mut Scene, primitive: &Primitive) -> bool {
+    if !crate::fast::glass::is_glass(primitive)
+        || scene.fast_purpose == crate::fast::scene::ScenePurpose::RowRecording
+    {
+        return false;
+    }
+    let depth = scene.layer_stack.len();
+    while let Some(layer) = scene.pending_layers.pop_front() {
+        scene.insert_layer(layer);
+    }
+    scene.layer_stack.clear();
+    for index in 0..depth {
+        scene.layer_stack.push(index);
+        scene.pending_layers.push_back(Layer::new());
+    }
+    true
+}
+
 impl Layer {
+    pub(super) fn new() -> Self {
+        Self {
+            primitives: smallvec::SmallVec::new(),
+            bounds: Bounds::default(),
+            max_kind: PrimitiveKind::Shadow,
+            max_shared_kind: PrimitiveKind::NativeView,
+            has_native_view: false,
+        }
+    }
+
     #[inline]
     fn record_range(&mut self, kind: PrimitiveKind, indices: Range<usize>) {
         self.max_kind = self.max_kind.max(kind);

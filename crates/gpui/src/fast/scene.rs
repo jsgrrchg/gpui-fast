@@ -824,8 +824,8 @@ impl QuadRun {
 /// Replays a top-level layer of the previous scene (`operations` starts at its
 /// `StartLayer`) the way painting it would insert it: one place in the drawing
 /// order for the union of what it painted, in one pass instead of collecting
-/// it as a pending layer. Gives up (`None`) on nested layers, rounded clips and
-/// native views, which the general path handles; otherwise returns how many
+/// it as a pending layer. Gives up (`None`) on nested layers, rounded clips,
+/// native views and glass, which the general path handles; otherwise returns how many
 /// operations it replayed.
 pub(crate) fn replay_flat_layer(
     scene: &mut Scene,
@@ -845,8 +845,11 @@ pub(crate) fn replay_flat_layer(
     for (index, operation) in operations.iter().enumerate().skip(1) {
         match operation {
             PaintOperation::Primitive(Primitive::NativeView(_)) => return None,
+            PaintOperation::Primitive(primitive) if crate::fast::glass::is_glass(primitive) => {
+                return None;
+            }
             PaintOperation::Primitive(primitive) => {
-                let bounds = crate::fast::glass::order_bounds(primitive);
+                let bounds = primitive.clipped_bounds();
                 if bounds.is_empty() {
                     clipped_away.push(index);
                 } else {

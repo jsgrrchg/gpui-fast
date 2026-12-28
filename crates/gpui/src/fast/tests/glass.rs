@@ -206,3 +206,116 @@ fn glass_drawn_from_last_frame_matches_glass_drawn_from_scratch(cx: &mut TestApp
     assert_eq!(draw(cx, window, glass), first);
     assert_eq!(renders.get(), 1, "drawn from last frame");
 }
+
+/// In a layer, whose primitives are drawn by kind, glass is still drawn over
+/// all that was painted before it and beneath all that was painted after it:
+/// quads and images, in its layer, in one within it and in the one around it.
+#[crate::test]
+fn glass_cuts_the_layers_it_is_painted_in(cx: &mut TestAppContext) {
+    let panel = rect(20., 10., 60., 40.);
+    for depth in 0..3 {
+        // Painted whole, then changed behind the glass.
+        let behind = Rc::new(Cell::new(crate::red()));
+        let (window, renders) = open(cx, {
+            let behind = behind.clone();
+            move |window| {
+                nest(window, depth, &|window| {
+                    let content = |window: &mut Window, color| {
+                        window.paint_layer(panel, |window| {
+                            window.paint_quad(fill(panel, color));
+                            image(window, panel);
+                        });
+                        window.paint_quad(fill(panel, color));
+                        image(window, panel);
+                    };
+                    content(window, behind.get());
+                    window.paint_backdrop_blur(panel, Corners::default(), px(12.));
+                    content(window, crate::white());
+                });
+                // The layers are closed as they were opened.
+                window.paint_quad(fill(panel, crate::blue()));
+            }
+        });
+        let check = |scene: &Scene, color| {
+            let glass = glass(scene);
+            assert_eq!(glass.len(), 1, "depth {depth}");
+            let glass = glass[0].0;
+            let (under, over): (Vec<&Quad>, Vec<&Quad>) =
+                scene.quads.iter().partition(|quad| quad.order < glass);
+            let colors = |quads: &[&Quad]| {
+                let mut quads = quads.to_vec();
+                quads.sort_by_key(|quad| quad.order);
+                quads.iter().map(|quad| quad.background).collect::<Vec<_>>()
+            };
+            assert_eq!(colors(&under), vec![color; 2], "depth {depth}");
+            assert_eq!(
+                colors(&over),
+                [crate::white(), crate::white(), crate::blue()].map(Into::into),
+                "depth {depth}"
+            );
+            let images = |under: bool| {
+                let sprites = scene.polychrome_sprites.iter();
+                sprites
+                    .filter(|sprite| Glass::of(sprite).is_none())
+                    .filter(|sprite| sprite.order != glass && (sprite.order < glass) == under)
+                    .count()
+            };
+            assert_eq!((images(true), images(false)), (2, 2), "depth {depth}");
+        };
+        draw(cx, window, |scene| check(scene, crate::red().into()));
+        // Drawn again from last frame.
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+        draw(cx, window, |scene| check(scene, crate::red().into()));
+        assert_eq!(renders.get(), 1, "drawn from last frame");
+        // What changes behind the glass is behind it in the same frame.
+        behind.set(crate::green());
+        window
+            .update(cx, |around, _, cx| around.0.update(cx, |_, cx| cx.notify()))
+            .unwrap();
+        draw(cx, window, |scene| check(scene, crate::green().into()));
+    }
+}
+
+/// Glass alone with quads in a layer, which is replayed in one pass.
+#[crate::test]
+fn glass_cuts_a_flat_layer_drawn_from_last_frame(cx: &mut TestAppContext) {
+    let panel = rect(20., 10., 60., 40.);
+    let (window, renders) = open(cx, move |window| {
+        window.paint_layer(panel, |window| {
+            window.paint_quad(fill(panel, crate::red()));
+            window.paint_backdrop_blur(panel, Corners::default(), px(12.));
+            window.paint_quad(fill(panel, crate::white()));
+        });
+    });
+    for _ in 0..2 {
+        let (glass, quads) = draw(cx, window, |scene| (glass(scene), scene.quads.clone()));
+        assert_eq!((glass.len(), quads.len()), (1, 2));
+        let order = |color: crate::Hsla| {
+            let quad = quads.iter().find(|quad| quad.background == color.into());
+            quad.unwrap().order
+        };
+        assert!(order(crate::red()) < glass[0].0, "{glass:?} {quads:?}");
+        assert!(glass[0].0 < order(crate::white()), "{glass:?} {quads:?}");
+        window.update(cx, |_, _, cx| cx.notify()).unwrap();
+    }
+    assert_eq!(renders.get(), 1, "drawn from last frame");
+}
+
+/// Paints within `depth` layers, one in the other.
+fn nest(window: &mut Window, depth: usize, paint: &dyn Fn(&mut Window)) {
+    if depth == 0 {
+        return paint(window);
+    }
+    window.paint_layer(rect(0., 0., 300., 300.), |window| {
+        nest(window, depth - 1, paint)
+    });
+}
+
+/// Paints an image, of the kind glass is painted as.
+fn image(window: &mut Window, bounds: Bounds<Pixels>) {
+    let frame = image::Frame::new(image::RgbaImage::new(1, 1));
+    let image = std::sync::Arc::new(crate::RenderImage::new(vec![frame]));
+    window
+        .paint_image(bounds, bounds, Corners::default(), image, 0, false)
+        .unwrap();
+}

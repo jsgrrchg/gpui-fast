@@ -240,7 +240,10 @@ impl Scene {
             return false;
         }
 
-        if !crate::scene::fast_layer_primitives::record(self, primitive.kind(), clipped_bounds) {
+        // fast: glass is drawn on its own, between what its layers hold before and after it.
+        if crate::scene::fast_layer_primitives::cut_at_glass(self, &primitive)
+            || !crate::scene::fast_layer_primitives::record(self, primitive.kind(), clipped_bounds)
+        {
             let order = crate::fast::beyond_window::bands::order(
                 self,
                 clipped_bounds,

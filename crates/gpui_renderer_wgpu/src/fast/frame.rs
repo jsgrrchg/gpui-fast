@@ -889,11 +889,11 @@ pub(crate) fn draw_scene(
     );
     let (clip_binding, clip_alignment) = masks.bind(target, draw.clip_pass);
 
-    // Glass is copied out of what the frame holds.
-    let copyable = has_glass
-        .then(|| state.glass.copyable(target, draw.view))
+    // Glass samples what the frame holds.
+    let readable = has_glass
+        .then(|| state.glass.readable(target, draw.view))
         .flatten();
-    let view = copyable.as_ref().unwrap_or(draw.view);
+    let view = readable.as_ref().unwrap_or(draw.view);
     let begin_pass = |encoder: &mut wgpu::CommandEncoder, first: bool| {
         encoder
             .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -937,10 +937,9 @@ pub(crate) fn draw_scene(
             .map_or(0, |index| (index as u32 + 1) * clip_alignment);
         if let StepKind::Glass(glass) = &step.kind {
             drop(pass);
-            let blurred =
-                state
-                    .glass
-                    .blur(target, encoder, view.texture(), glass, &texture_bind_group);
+            let blurred = state
+                .glass
+                .blur(target, encoder, view, glass, &texture_bind_group);
             pass = begin_pass(encoder, false);
             if let Some(blurred) = blurred {
                 pass.set_bind_group(3, clip_binding, &[clip_offset]);
@@ -1097,7 +1096,7 @@ pub(crate) fn draw_scene(
         }
     }
     drop(pass);
-    if copyable.is_some() {
+    if readable.is_some() {
         state.glass.present(target, encoder, draw.view);
     }
 }

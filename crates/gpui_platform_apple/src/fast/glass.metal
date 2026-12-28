@@ -6,8 +6,9 @@
 struct GlassPass {
   float2 step;
   uint radius;
-  uint paired;
-  float4 weights[33];
+  uint pad;
+  float4 source;
+  float4 weights[17];
 };
 
 // `gpui::GlassPanel`.
@@ -29,7 +30,8 @@ struct GlassBlurVarying {
 constexpr sampler glass_sampler(coord::normalized, address::clamp_to_edge,
                                 filter::linear);
 
-// One of the two passes of a gaussian blur, over the whole target.
+// One of the three passes that blur what is beneath the panel, over the whole
+// target: the one that shrinks the frame, and those of a gaussian.
 vertex GlassBlurVarying glass_blur_vertex(uint vertex_id [[vertex_id]]) {
   float2 unit = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
   GlassBlurVarying out;
@@ -42,23 +44,23 @@ vertex GlassBlurVarying glass_blur_vertex(uint vertex_id [[vertex_id]]) {
 fragment float4 glass_blur_fragment(GlassBlurVarying input [[stage_in]],
                                     constant GlassPass &pass [[buffer(0)]],
                                     texture2d<float> source [[texture(0)]]) {
-  float4 sum = source.sample(glass_sampler, input.uv) * pass.weights[0][0];
-  if (pass.paired != 0u) {
-    for (uint k = 1u; k <= pass.radius; k += 2u) {
-      float far = pass.weights[(k + 1u) / 4u][(k + 1u) % 4u];
-      float both = pass.weights[k / 4u][k % 4u] + far;
-      float2 offset = (float(k) + far / both) * pass.step;
-      sum += (source.sample(glass_sampler, input.uv + offset) +
-              source.sample(glass_sampler, input.uv - offset)) *
-             both;
-    }
-    return sum;
+  float2 uv = pass.source.xy + input.uv * pass.source.zw;
+  if (pass.radius == 0u) {
+    float2 other = float2(pass.step.x, -pass.step.y);
+    return (source.sample(glass_sampler, uv + pass.step) +
+            source.sample(glass_sampler, uv - pass.step) +
+            source.sample(glass_sampler, uv + other) +
+            source.sample(glass_sampler, uv - other)) *
+           0.25;
   }
-  for (uint k = 1u; k <= pass.radius; k += 1u) {
-    float2 offset = float(k) * pass.step;
-    sum += (source.sample(glass_sampler, input.uv + offset) +
-            source.sample(glass_sampler, input.uv - offset)) *
-           pass.weights[k / 4u][k % 4u];
+  float4 sum = source.sample(glass_sampler, uv) * pass.weights[0][0];
+  for (uint k = 1u; k <= pass.radius; k += 2u) {
+    float far = pass.weights[(k + 1u) / 4u][(k + 1u) % 4u];
+    float both = pass.weights[k / 4u][k % 4u] + far;
+    float2 offset = (float(k) + far / both) * pass.step;
+    sum += (source.sample(glass_sampler, uv + offset) +
+            source.sample(glass_sampler, uv - offset)) *
+           both;
   }
   return sum;
 }

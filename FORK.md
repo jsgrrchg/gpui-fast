@@ -37,6 +37,28 @@ gpui-fast's API, listed in [`docs/upstream-sync.md`](docs/upstream-sync.md).
 | `Window::paint_saturated_backdrop_blur` | `gpui`: `fast/glass.rs`, and the glass shader of each renderer | The same glass, its colors more vivid: a blur mixes them into duller ones, and a translucent fill over it dulls them more. Only what draws the blur can do it |
 | `Window::paint_outer_shadows` | `gpui`: `fast/outer_shadow.rs`, and `fast/rounded_clip.rs` or its shader in each renderer | Paints the shadows of an element around it, and nothing beneath it. A panel of glass shows its own shadow through it otherwise, and is darker for it |
 | `PlatformSurfaceAttachment::set_input_passthrough`, `set_content_origin` and `commit` | `gpui`: `fast/composition.rs`, and `fast/composition.rs` of `gpui_platform_macos` and `gpui_renderer_d3d11` | A native surface goes on showing while something is dragged over it, and what is behind takes the drop; and a surface that shows a part of its content, on Windows, says which; and what is put in a surface's visual later on, as WebView2 is, shows without waiting for the surface to move. None can be done outside: the surface decides who the pointer goes to, and owns its visual's offset, its clip and the device to commit |
+| `TimedTransformation::once` | `gpui` in `fast/svg_motion.rs` | Plays a finite SVG pose curve at presentation time. Each instance keeps its own start across redraws without invalidating its view. |
+
+## Playing an SVG once
+
+In Blocks, keep the original `at` from `Calls::hop` when a row is rebuilt or
+scrolls back into view. With the existing `height`, `HOP` and `FPS` in
+`sidebar/hop.rs`, the animated branch of `hopping` becomes
+
+```rust
+icon.with_timed_transformation(
+    gpui::TimedTransformation::once(at, HOP, |t| {
+        Transformation::translate(point(px(0.), px(-height(t))))
+    })
+    .with_max_fps(FPS),
+)
+.into_any_element()
+```
+
+The function takes normalized progress and returns the whole pose. It cannot
+capture state. The scene presents the last pose at or after the deadline and
+stops requesting frames for that instance. Reduced motion uses the starting
+pose. Neither layout nor hit testing moves.
 
 ## Rules
 

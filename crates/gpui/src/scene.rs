@@ -129,12 +129,12 @@ impl Scene {
 
     /// Moves every animated sprite to its pose at `elapsed` time on the app's
     /// synced animation clock, without the scene being rebuilt.
-    pub(crate) fn advance_animations(&mut self, fast_tick: &mut crate::fast::svg_motion::Tick) {
+    pub(crate) fn advance_animations(&mut self, elapsed: Duration) {
         for animation in &self.animations {
             let Some(sprite) = self.monochrome_sprites.get_mut(animation.sprite_index) else {
                 continue;
             };
-            let pose = crate::fast::svg_motion::sample(fast_tick, &animation.transformation);
+            let pose = animation.transformation.at(elapsed);
             sprite.transformation = pose.into_matrix(animation.center, animation.scale_factor);
             sprite.color = animation.base_color.opacity(pose.alpha_factor());
         }

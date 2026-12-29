@@ -373,8 +373,7 @@ impl Easing {
 /// SVG can grow quickly at first while fading at a constant rate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TimedTransformation {
-    pub(crate) period: Duration,
-    pub(crate) fast_motion: Option<crate::fast::svg_motion::Motion>,
+    period: Duration,
     from: Transformation,
     to: Transformation,
     scale_easing: Easing,
@@ -391,7 +390,6 @@ impl TimedTransformation {
     pub fn new(period: Duration) -> Self {
         Self {
             period,
-            fast_motion: None,
             from: Transformation::default(),
             to: Transformation::default(),
             scale_easing: Easing::Linear,
@@ -412,7 +410,7 @@ impl TimedTransformation {
     }
 
     fn is_animated(&self) -> bool {
-        crate::fast::svg_motion::is_animated(self, !self.period.is_zero() && self.from != self.to)
+        !self.period.is_zero() && self.from != self.to
     }
 
     /// Set the transformation at the start of each period.

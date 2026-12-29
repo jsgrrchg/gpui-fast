@@ -1,9 +1,24 @@
 //! Build-time injection keeps the upstream Metal shader source unchanged.
 //! Path tiles apply clip coverage directly to their straight-alpha output.
-//! Glass's shaders are added too.
+//! Glass's shaders are added too, and what leaves an element out of a shadow
+//! painted around it (gpui's `fast/outer_shadow.rs`).
+
+/// Before what upstream does for an inset shadow, that of one around its element.
+const SHADOW_AROUND: &str = "  if (shadow.pad != 0u) {
+    Corners_ScaledPixels inside = shadow.corner_radii;
+    Bounds_ScaledPixels element = shadow.shape_bounds;
+    element.origin.x += inside.top_left;
+    element.origin.y += inside.top_right;
+    element.size.width -= inside.top_left + inside.bottom_right;
+    element.size.height -= inside.top_right + inside.bottom_left;
+    alpha *= saturate(0.5 + quad_sdf(input.position.xy, element,
+                                     shadow.shape_corner_radii));
+  } else if (shadow.inset != 0u) {";
 
 pub fn source(source: &str) -> String {
-    let mut source = source.to_owned();
+    let inset = "  if (shadow.inset != 0u) {";
+    assert!(source.contains(inset), "upstream shadow_fragment inset");
+    let mut source = source.replacen(inset, SHADOW_AROUND, 1);
     for name in [
         "quad_fragment",
         "shadow_fragment",

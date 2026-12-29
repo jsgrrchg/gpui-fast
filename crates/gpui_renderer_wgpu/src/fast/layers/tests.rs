@@ -134,6 +134,10 @@ mod glass_tests;
 mod edge_fade_tests;
 
 #[cfg(feature = "test-support")]
+#[path = "../../../../gpui/src/fast/outer_shadow_fixtures.rs"]
+mod outer_shadow_tests;
+
+#[cfg(feature = "test-support")]
 use render_div_fixture as render_glass_div;
 
 #[cfg(feature = "test-support")]

@@ -67,7 +67,8 @@ pub struct GlassPanel {
     pub viewport: [f32; 2],
     /// How much of what is beneath the blur replaces.
     pub opacity: f32,
-    pub(crate) pad: f32,
+    /// How vivid the blur is.
+    pub saturation: f32,
 }
 
 impl GlassPass {
@@ -218,7 +219,7 @@ impl GlassBlur {
                 source,
                 viewport: frame.map(|side| side as f32),
                 opacity: glass.opacity,
-                pad: 0.,
+                saturation: glass.saturation,
             },
         })
     }
@@ -434,6 +435,7 @@ mod tests {
             corner_radii: Corners::default(),
             blur_radius: ScaledPixels(blur_radius),
             opacity: 1.,
+            saturation: 1.,
         }
     }
 

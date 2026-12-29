@@ -47,6 +47,7 @@ pub(crate) mod list_tail;
 pub(crate) mod misc;
 pub(crate) mod number_shaping;
 pub(crate) mod observers;
+pub(crate) mod outer_shadow;
 pub(crate) mod page_wheel;
 pub(crate) mod path_cache;
 pub(crate) mod pointer;

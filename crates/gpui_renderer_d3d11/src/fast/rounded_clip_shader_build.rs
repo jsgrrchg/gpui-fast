@@ -1,6 +1,7 @@
 //! Both debug runtime compilation and release FXC compilation consume the
 //! same generated, self-contained shader. Upstream HLSL stays unchanged.
-//! Glass's shaders are added to it.
+//! Glass's shaders are added to it, and what leaves an element out of a shadow
+//! painted around it (gpui's `fast/outer_shadow.rs`).
 
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,15 @@ pub fn stage() {
     std::fs::write(generated_path(std::env::var("OUT_DIR").unwrap()), source).unwrap();
 }
 
+/// Before what upstream does for an inset shadow, that of one around its element.
+const SHADOW_AROUND: &str = "    if (shadow.pad != 0u) {
+        Corners inside = shadow.corner_radii;
+        Bounds element = shadow.shape_bounds;
+        element.origin += float2(inside.top_left, inside.top_right);
+        element.size -= float2(inside.top_left + inside.bottom_right, inside.top_right + inside.bottom_left);
+        alpha *= saturate(0.5 + quad_sdf(input.position.xy, element, shadow.shape_corner_radii));
+    } else if (shadow.inset != 0u) {";
+
 pub fn source(original: &str, alpha: &str) -> String {
     // Windows checkouts may use CRLF; the patterns below are written with LF.
     let original = original.replace("\r\n", "\n");
@@ -37,6 +47,9 @@ pub fn source(original: &str, alpha: &str) -> String {
         "    if (global_pad.x == 0u && is_opaque_rectangle(quad)) {\n        QuadFragmentInput culled",
         1,
     );
+    let inset = "    if (shadow.inset != 0u) {";
+    assert!(source.contains(inset), "upstream shadow_fragment inset");
+    source = source.replacen(inset, SHADOW_AROUND, 1);
     for name in [
         "quad_fragment",
         "shadow_fragment",

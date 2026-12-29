@@ -26,6 +26,7 @@ mod misc;
 mod number_shaping;
 mod observers;
 mod oracle;
+mod outer_shadow;
 mod pointer;
 mod press;
 mod retained;

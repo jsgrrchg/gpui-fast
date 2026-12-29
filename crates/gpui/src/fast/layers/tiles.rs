@@ -215,6 +215,7 @@ fn hash_primitive(primitive: &Primitive, tile: &Bounds<ScaledPixels>, hasher: &m
             hash_bounds(&shadow.shape_bounds, hasher);
             hash_corners(&shadow.shape_corner_radii, hasher);
             hasher.write_u8(shadow.inset.as_bool() as u8);
+            hasher.write_u32(shadow.pad);
         }
         Primitive::Quad(quad) => {
             hasher.write_u8(1);

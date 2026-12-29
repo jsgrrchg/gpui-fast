@@ -19,7 +19,7 @@ struct GlassPanel {
   float4 source;
   float2 viewport;
   float opacity;
-  float pad;
+  float saturation;
 };
 
 struct GlassBlurVarying {
@@ -93,6 +93,18 @@ bool glass_outside_corners(float2 position, constant GlassPanel &panel) {
          length(into_corner) > radius;
 }
 
+// The blurred frame as the panel shows it: as vivid as it says, and with a
+// grain no one sees, always the same in a pixel, which breaks the steps of a
+// smooth blur. Colors are premultiplied.
+float4 finish_glass(float4 color, float2 position, float saturation) {
+  float3 gray = float3(dot(color.rgb, float3(0.2126, 0.7152, 0.0722)));
+  float grain = fract(52.9829189 * fract(dot(position, float2(0.06711056,
+                                                              0.00583715)))) -
+                0.5;
+  float3 vivid = mix(gray, color.rgb, saturation) + grain * 3.0 / 255.0;
+  return float4(clamp(vivid, float3(0.0), float3(color.a)), color.a);
+}
+
 // Puts the blurred frame back within the panel, in place of what is there: the
 // pipeline blends it by the panel's opacity, and what lies outside the panel's
 // corners or a rounded clip around it is left as it is.
@@ -112,5 +124,6 @@ fragment float4 glass_fragment(
   }
   float2 uv =
       (position - panel.source.xy) / (panel.source.zw - panel.source.xy);
-  return blurred.sample(glass_sampler, uv);
+  return finish_glass(blurred.sample(glass_sampler, uv), position,
+                      panel.saturation);
 }

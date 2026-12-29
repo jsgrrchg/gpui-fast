@@ -46,6 +46,9 @@ mod glass_tests;
 #[path = "../../../../gpui/src/fast/edge_fade_fixtures.rs"]
 mod edge_fade_tests;
 
+#[path = "../../../../gpui/src/fast/outer_shadow_fixtures.rs"]
+mod outer_shadow_tests;
+
 use render_div_fixture as render_glass_div;
 
 fn render_glass(scene: &Scene, side: usize) -> Option<Vec<u8>> {
@@ -90,6 +93,7 @@ fn a_window_s_drawables_can_be_copied_from_once_there_is_glass() {
             corner_radii: Corners::default(),
             blur_radius: ScaledPixels(4.),
             opacity: 1.,
+            saturation: 1.,
         }
         .sprite(),
     );

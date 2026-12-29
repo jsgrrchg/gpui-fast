@@ -13,6 +13,9 @@ use gpui::{
 
 const SIDE: usize = 160;
 
+/// How far from the blur the panel's grain takes a pixel, in levels.
+const GRAIN: f32 = 1.5;
+
 fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
     Bounds::new(
         point(ScaledPixels(x), ScaledPixels(y)),
@@ -42,6 +45,7 @@ fn glass(bounds: Bounds<ScaledPixels>, blur_radius: f32) -> Glass {
         corner_radii: Corners::default(),
         blur_radius: ScaledPixels(blur_radius),
         opacity: 1.,
+        saturation: 1.,
     }
 }
 
@@ -96,7 +100,7 @@ fn blurred(pixels: &[u8], sigma: f32) -> Vec<f32> {
 }
 
 /// Checks that `actual` is `beneath`, and where `inside` says so, blurred with
-/// `sigma`, within `tolerance` levels.
+/// `sigma`, within `tolerance` levels besides the grain.
 fn assert_glass(
     actual: &[u8],
     beneath: &[u8],
@@ -117,7 +121,7 @@ fn assert_glass(
             assert!(
                 got.iter()
                     .zip(expected)
-                    .all(|(got, expected)| (*got as f32 - expected).abs() <= tolerance),
+                    .all(|(got, expected)| (*got as f32 - expected).abs() <= tolerance + GRAIN),
                 "in the panel, at ({x}, {y}): {got:?}, not {expected:?}"
             );
         }
@@ -197,7 +201,7 @@ fn glass_does_not_show_what_is_painted_after_it() {
                     false => beneath[at + channel] as f32,
                 };
                 assert!(
-                    (got[channel] as f32 - wanted).abs() <= 2.,
+                    (got[channel] as f32 - wanted).abs() <= 2. + GRAIN,
                     "at ({x}, {y}): {got:?}, not {wanted} in channel {channel}"
                 );
             }
@@ -285,6 +289,70 @@ fn glass_fades_in_over_what_is_beneath_it() {
             let expected = beneath[at + channel] as f32 * 0.75 + blurred[at + channel] * 0.25;
             assert!((actual[at + channel] as f32 - expected).abs() <= 2.);
         }
+    }
+}
+
+/// The grain is of a level or two, which a flat color shows best: it
+/// leaves the mean as it was, and is the same in every frame.
+#[test]
+fn glass_has_a_grain_no_one_sees() {
+    let paint = |scene: &mut Scene| {
+        quad(scene, everywhere(), 0x406080ff);
+        scene.insert_primitive(glass(rect(20., 20., 120., 120.), 20.).sprite());
+    };
+    let Some(pixels) = drawn(paint) else {
+        return;
+    };
+    assert!(drawn(paint).unwrap() == pixels, "it does not move");
+    let mut off = [0; 3];
+    let mut grained = 0;
+    for y in 20..140 {
+        for x in 20..140 {
+            let pixel = pixel(&pixels, SIDE, x, y);
+            let by = [0x40, 0x60, 0x80].map(i32::from);
+            let by: [i32; 3] = std::array::from_fn(|channel| pixel[channel] as i32 - by[channel]);
+            assert!(by.iter().all(|by| by.abs() <= 2), "at ({x}, {y}): {by:?}");
+            grained += usize::from(by != [0; 3]);
+            for (off, by) in off.iter_mut().zip(by) {
+                *off += by;
+            }
+        }
+    }
+    let area = 120 * 120;
+    assert!((area / 3..area).contains(&grained), "{grained}");
+    assert!(
+        off.iter().all(|off| off.abs() < area as i32 / 10),
+        "{off:?}"
+    );
+}
+
+/// The colors a blur mixes are as far from gray as they are told to, and keep
+/// how light they are.
+#[test]
+fn glass_is_as_vivid_as_it_says() {
+    let color: [f32; 3] = [96., 128., 160.];
+    let gray = color[0] * 0.2126 + color[1] * 0.7152 + color[2] * 0.0722;
+    for saturation in [0., 0.5, 1., 1.5, 8.] {
+        let Some(pixels) = drawn(|scene| {
+            quad(scene, everywhere(), 0x6080a0ff);
+            let mut glass = glass(rect(20., 20., 120., 120.), 8.);
+            glass.saturation = saturation;
+            scene.insert_primitive(glass.sprite());
+        }) else {
+            return;
+        };
+        let expected = color.map(|channel| (gray + (channel - gray) * saturation).clamp(0., 255.));
+        for (x, y) in [(21, 21), (80, 80), (81, 80), (138, 100)] {
+            let got = pixel(&pixels, SIDE, x, y);
+            assert_eq!(got[3], 255);
+            for (got, expected) in got.iter().zip(expected) {
+                assert!(
+                    (*got as f32 - expected).abs() <= 2.,
+                    "{saturation}, at ({x}, {y}): {got}, not {expected}"
+                );
+            }
+        }
+        assert_eq!(pixel(&pixels, SIDE, 10, 80), [0x60, 0x80, 0xa0, 255]);
     }
 }
 
@@ -412,7 +480,11 @@ fn glass_in_a_rounded_clip_is_cut_by_it(cx: &mut gpui::TestAppContext) {
                 "cut at ({x}, {y})"
             );
         }
-        assert_eq!(sample(x, 32), [color, color, color, 255], "a plain part");
+        let plain = sample(x, 32);
+        assert!(
+            plain[..3].iter().all(|got| got.abs_diff(color) <= 2),
+            "a plain part: {plain:?}"
+        );
     }
     let edge = sample(32, 4)[0];
     assert!(

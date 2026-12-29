@@ -1634,7 +1634,7 @@ pub struct Window {
     pub(crate) needs_present: Rc<Cell<bool>>,
     /// The rendered scene's [`Scene::animation_frame_interval`]. While it is
     /// `Some`, the scene must keep being presented even when nothing is redrawn.
-    scene_animation_interval: Rc<Cell<Option<Duration>>>,
+    pub(crate) scene_animation_interval: Rc<Cell<Option<Duration>>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -3459,8 +3459,7 @@ impl Window {
     }
 
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
-        let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
-        self.rendered_frame.scene.advance_animations(elapsed);
+        crate::fast::svg_motion::advance(self, cx);
     }
 
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.

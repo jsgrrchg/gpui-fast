@@ -15,7 +15,8 @@ struct Panel {
     viewport: vec2<f32>,
     // How much of what is there it replaces: the blend constant.
     opacity: f32,
-    pad: f32,
+    // How vivid the blur is.
+    saturation: f32,
 };
 
 @group(0) @binding(0) var<uniform> panel: Panel;
@@ -41,11 +42,21 @@ fn outside_corners(position: vec2<f32>) -> bool {
     return into_corner.x > 0.0 && into_corner.y > 0.0 && length(into_corner) > radius;
 }
 
+// The blurred frame as the panel shows it: as vivid as it says, and with a grain no
+// one sees, always the same in a pixel, which breaks the steps of a smooth blur.
+// Colors are premultiplied.
+fn finish_glass(color: vec4<f32>, position: vec2<f32>) -> vec4<f32> {
+    let gray = vec3<f32>(dot(color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722)));
+    let grain = fract(52.9829189 * fract(dot(position, vec2<f32>(0.06711056, 0.00583715)))) - 0.5;
+    let vivid = mix(gray, color.rgb, panel.saturation) + grain * 3.0 / 255.0;
+    return vec4<f32>(clamp(vivid, vec3<f32>(0.0), vec3<f32>(color.a)), color.a);
+}
+
 @fragment
 fn fs_glass(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     if (outside_corners(position.xy) || fast_clip_coverage(position.xy) < 0.5) {
         discard;
     }
     let uv = (position.xy - panel.source.xy) / (panel.source.zw - panel.source.xy);
-    return textureSampleLevel(t_blurred, s_blurred, uv, 0.0);
+    return finish_glass(textureSampleLevel(t_blurred, s_blurred, uv, 0.0), position.xy);
 }

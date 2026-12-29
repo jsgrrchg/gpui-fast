@@ -1858,6 +1858,18 @@ mod footprints {
     }
 
     #[test]
+    fn a_shadow_painted_around_its_element_dirties_the_tiles_of_the_whole_one() {
+        let around = Shadow {
+            pad: 1,
+            ..shadow(Hsla::red())
+        };
+        assert_eq!(
+            dirty(&scene_of(shadow(Hsla::red())), &scene_of(around)),
+            BOTH
+        );
+    }
+
+    #[test]
     fn a_tile_scene_holds_a_shadow_whose_blur_reaches_the_tile() {
         let frame = layer(scene_of(shadow(Hsla::red())));
         assert_eq!(frame.tile_scene(TileCoord { x: 1, y: 0 }).shadows.len(), 1);

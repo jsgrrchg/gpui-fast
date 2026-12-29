@@ -80,6 +80,10 @@ mod glass_tests;
 #[path = "../../../../gpui/src/fast/edge_fade_fixtures.rs"]
 mod edge_fade_tests;
 
+#[cfg(feature = "test-support")]
+#[path = "../../../../gpui/src/fast/outer_shadow_fixtures.rs"]
+mod outer_shadow_tests;
+
 /// Drawn with a depth buffer as a window's frame, and without one as a tile.
 #[cfg(feature = "test-support")]
 fn render_glass(scene: &Scene, side: usize) -> Option<Vec<u8>> {
@@ -128,6 +132,7 @@ fn glass_is_drawn_whole_where_other_frames_are_not() {
                 corner_radii: Corners::default(),
                 blur_radius: ScaledPixels(12.),
                 opacity: 1.,
+                saturation: 1.,
             }
             .sprite(),
         );

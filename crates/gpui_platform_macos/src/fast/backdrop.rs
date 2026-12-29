@@ -8,9 +8,10 @@
 //! shows, blurred, whatever the window holds under it, GPUI's or not. The
 //! renderer still blurs what the surface itself paints under the panel.
 //!
-//! The effect is `CABackdropLayer` with a `gaussianBlur` filter, neither of
-//! them public, which is also what `NSVisualEffectView` draws with. That view's
-//! own materials within a window may show a kept image of the views beneath,
+//! The effect is `CABackdropLayer` with a `gaussianBlur` filter, and a
+//! `colorSaturate` one for the glass that is more vivid. None of them is
+//! public, and `NSVisualEffectView` draws with them too. That view's own
+//! materials within a window may show a kept image of the views beneath,
 //! without a web view's content, which another process draws.
 
 use std::{
@@ -89,6 +90,8 @@ struct Backdrop {
     view: NonNull<AnyObject>,
     /// The radius of its filter, in points.
     radius: f64,
+    /// How vivid its filters leave what it blurs.
+    saturation: f64,
     /// The widest it has been. A panel whose blur grows as it opens fades the
     /// backdrop in with it: narrow blurs of a copy this small show its pixels.
     peak: f64,
@@ -102,6 +105,7 @@ pub(super) struct Panel {
     pub(super) blur_radius: f64,
     pub(super) corner_radius: f64,
     pub(super) opacity: f64,
+    pub(super) saturation: f64,
 }
 
 /// The panel of `glass` in a window `height` high.
@@ -118,6 +122,7 @@ pub(super) fn panel(glass: &Glass, height: Pixels, scale_factor: f32) -> Panel {
         blur_radius: points(glass.blur_radius.0),
         corner_radius: points(glass.corner_radii.top_left.0),
         opacity: f64::from(glass.opacity.clamp(0., 1.)),
+        saturation: f64::from(glass.saturation),
     }
 }
 
@@ -195,6 +200,7 @@ impl Backdrop {
             Some(Self {
                 view,
                 radius: 0.,
+                saturation: 1.,
                 peak: 0.,
             })
         }
@@ -207,11 +213,13 @@ impl Backdrop {
         unsafe {
             let _: () = msg_send![view, setFrame: panel.frame];
             let layer: Id = msg_send![view, layer];
-            if self.radius != panel.blur_radius {
+            if (self.radius, self.saturation) != (panel.blur_radius, panel.saturation) {
                 self.radius = panel.blur_radius;
+                self.saturation = panel.saturation;
                 // The layer keeps a copy of its filters: changing the radius
                 // of the one it was given would show nothing.
-                let _: () = msg_send![layer, setFilters: gaussian_blur(panel.blur_radius)];
+                let _: () =
+                    msg_send![layer, setFilters: filters(panel.blur_radius, panel.saturation)];
             }
             let _: () = msg_send![layer, setCornerRadius: panel.corner_radius];
             let _: () = msg_send![view, setAlphaValue: grown * panel.opacity];
@@ -225,8 +233,9 @@ impl Backdrop {
     }
 }
 
-/// An array with the filter, or null without one.
-unsafe fn gaussian_blur(radius: f64) -> Id {
+/// An array with the filters, or null without a blur. What is as vivid as it is
+/// has no filter for it.
+unsafe fn filters(radius: f64, saturation: f64) -> Id {
     let Some(class) = AnyClass::get(c"CAFilter") else {
         return ptr::null_mut();
     };
@@ -242,7 +251,16 @@ unsafe fn gaussian_blur(radius: f64) -> Id {
         let normalized: Id = msg_send![class!(NSNumber), numberWithBool: Bool::YES];
         let _: () = msg_send![filter, setValue: radius, forKey: string(c"inputRadius")];
         let _: () = msg_send![filter, setValue: normalized, forKey: string(c"inputNormalizeEdges")];
-        msg_send![class!(NSArray), arrayWithObject: filter]
+        let filters: Id = msg_send![class!(NSMutableArray), arrayWithObject: filter];
+        if saturation != 1. {
+            let filter: Id = msg_send![class, filterWithType: string(c"colorSaturate")];
+            if !filter.is_null() {
+                let amount: Id = msg_send![class!(NSNumber), numberWithDouble: saturation];
+                let _: () = msg_send![filter, setValue: amount, forKey: string(c"inputAmount")];
+                let _: () = msg_send![filters, addObject: filter];
+            }
+        }
+        filters
     }
 }
 
@@ -268,11 +286,12 @@ mod tests {
             corner_radii: Corners::all(ScaledPixels(24.)),
             blur_radius: ScaledPixels(40.),
             opacity: 0.5,
+            saturation: 1.5,
         };
         let panel = panel(&glass, px(500.), 2.);
         assert_eq!(panel.frame.origin, NSPoint::new(50., 370.));
         assert_eq!(panel.frame.size, NSSize::new(100., 100.));
         assert_eq!((panel.blur_radius, panel.corner_radius), (20., 12.));
-        assert_eq!(panel.opacity, 0.5);
+        assert_eq!((panel.opacity, panel.saturation), (0.5, 1.5));
     }
 }

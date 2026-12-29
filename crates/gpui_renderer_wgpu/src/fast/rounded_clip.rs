@@ -486,6 +486,7 @@ pub(crate) fn shader(source: &str) -> String {
         "if (is_opaque_rectangle(quad) && globals.pad == 0u) {",
         1,
     );
+    source = shadows_around(source);
     for name in [
         "fs_quad",
         "fs_shadow",
@@ -548,6 +549,33 @@ fn fast_clip_subpixel(color: SubpixelSpriteFragmentOutput, position: vec2<f32>) 
     return out;
 }
 "#);
+    }
+    source
+}
+
+/// Leaves the element out of a shadow painted around it (`gpui`'s
+/// `fast/outer_shadow.rs`).
+fn shadows_around(mut source: String) -> String {
+    for (upstream, extended) in [
+        (
+            "vec2<f32>(shadow.blur_radius, f32(shadow.inset))",
+            "vec2<f32>(shadow.blur_radius, f32(shadow.inset + 2u * shadow.pad))",
+        ),
+        (
+            "    if (shadow.inset != 0u) {",
+            "    if (shadow.inset >= 2u) {
+        let inside = corners_to_vec4(shadow.corner_radii);
+        let element = Bounds(shadow.shape_bounds.origin + inside.xy,
+                             shadow.shape_bounds.size - inside.xy - inside.zw);
+        alpha *= saturate(0.5 + quad_sdf(input.position.xy, element, shadow.shape_corner_radii));
+    } else if (shadow.inset != 0u) {",
+        ),
+    ] {
+        assert!(
+            source.contains(upstream),
+            "upstream shadow shader changed: {upstream}"
+        );
+        source = source.replacen(upstream, extended, 1);
     }
     source
 }

@@ -96,6 +96,7 @@ fn glass_holds_the_panel_in_device_pixels(cx: &mut TestAppContext) {
         corner_radii: Corners::all(ScaledPixels(8. * SCALE)),
         blur_radius: ScaledPixels(12. * SCALE),
         opacity: 1.,
+        saturation: 1.,
     };
     assert_eq!(painted.len(), 1);
     assert_eq!(painted[0].1, expected);
@@ -103,6 +104,19 @@ fn glass_holds_the_panel_in_device_pixels(cx: &mut TestAppContext) {
         painted[0].1.visible(),
         rect(20., 10., 30., 40.).scale(SCALE)
     );
+}
+
+#[crate::test]
+fn glass_is_as_vivid_as_it_is_painted(cx: &mut TestAppContext) {
+    let (window, _) = open(cx, |window| {
+        for saturation in [1.6, 0., -1.] {
+            let bounds = rect(20., 10., 60., 40.);
+            window.paint_saturated_backdrop_blur(bounds, Corners::default(), px(12.), saturation);
+        }
+    });
+    let painted = draw(cx, window, glass);
+    let saturation: Vec<f32> = painted.iter().map(|(_, glass)| glass.saturation).collect();
+    assert_eq!(saturation, [1.6, 0., 0.]);
 }
 
 #[crate::test]

@@ -18,6 +18,8 @@
 //!   it, or past what the panel is clipped to ([`order_bounds`]). A panel
 //!   painted over another one's surroundings, or over another one, blurs it
 //!   as drawn.
+//! - What it shows is as vivid as it is told to be, and has a grain no one
+//!   sees: a wide blur is smooth, and 8 bits a channel would draw it in steps.
 //! - Within a layer, whose primitives share one place in the drawing order,
 //!   glass has its own: it cuts the layer in two, what was painted before it
 //!   and what was painted after it (`fast::layer_primitives`).
@@ -58,6 +60,8 @@ pub struct Glass {
     pub blur_radius: ScaledPixels,
     /// How much of what is beneath the blur replaces, from 0 to 1.
     pub opacity: f32,
+    /// How vivid the blur is: 1 leaves its colors as they are, 0 none of them.
+    pub saturation: f32,
 }
 
 impl Glass {
@@ -73,6 +77,7 @@ impl Glass {
             corner_radii: sprite.corner_radii,
             blur_radius,
             opacity: sprite.opacity,
+            saturation: f32::from_bits(sprite.tile.padding),
         })
     }
 
@@ -96,7 +101,7 @@ impl Glass {
             tile: AtlasTile {
                 texture_id: GLASS_TEXTURE,
                 tile_id: TileId(self.blur_radius.0.to_bits()),
-                padding: 0,
+                padding: self.saturation.to_bits(),
                 bounds: Bounds {
                     origin: point(DevicePixels(0), DevicePixels(0)),
                     size: size(DevicePixels(0), DevicePixels(0)),
@@ -151,6 +156,22 @@ impl Window {
         corner_radii: Corners<Pixels>,
         blur_radius: Pixels,
     ) {
+        self.paint_saturated_backdrop_blur(bounds, corner_radii, blur_radius, 1.);
+    }
+
+    /// Paints glass as [`Window::paint_backdrop_blur`] does, its colors
+    /// `saturation` times as vivid: a blur mixes them into duller ones, and a
+    /// translucent fill over it dulls them more. 1 leaves them as they are and
+    /// 0 takes them away, as `saturate()` in CSS.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_saturated_backdrop_blur(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        blur_radius: Pixels,
+        saturation: f32,
+    ) {
         self.invalidator.debug_assert_paint();
         let scale_factor = self.scale_factor();
         let glass = Glass {
@@ -160,6 +181,7 @@ impl Window {
             // Less than a pixel is no blur, and none is no gaussian.
             blur_radius: ScaledPixels(blur_radius.scale(scale_factor).0.max(1.)),
             opacity: self.element_opacity.clamp(0., 1.),
+            saturation: saturation.max(0.),
         };
         if glass.opacity > 0. && !glass.visible().is_empty() {
             self.next_frame.scene.insert_primitive(glass.sprite());

@@ -556,7 +556,8 @@ impl Window {
         }
         let records = &self.rendered_frame.retained.records;
         let record = &records[previous];
-        if cx.notified_dependencies_changed(&record.own_dependencies)
+        if !record.built_cached
+            || cx.notified_dependencies_changed(&record.own_dependencies)
             || offset_read_changed(self, &record.own_dependencies)
             || !self.hovers_unchanged(&record.own_hovers)
         {
@@ -1571,6 +1572,7 @@ fn copy_record(
         layout_keys: record.layout_keys.clone(),
         layout: record.layout.clone(),
         rebuild: record.rebuild.clone(),
+        built_cached: record.built_cached,
     }
 }
 

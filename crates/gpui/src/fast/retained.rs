@@ -133,6 +133,12 @@ pub(crate) struct RetainedSubtree {
     /// How to build this subtree again on its own, where it was, when the
     /// subtree around it is drawn from last frame.
     pub(crate) rebuild: Option<Rc<Rebuild>>,
+    /// Whether it was built as a cached view, its content laid out during its
+    /// prepaint and at nodes among `layout_keys`. Otherwise they are those of
+    /// `layout`, and a frame that draws it the other way keeps neither them
+    /// nor the element states its content was laid out with: the views in it
+    /// would be drawn from last frame at nodes that are gone.
+    pub(crate) built_cached: bool,
 }
 
 impl RetainedSubtree {
@@ -665,6 +671,9 @@ impl Window {
         }
         let index = self.rendered_frame.retained.find(id)?;
         let record = &self.rendered_frame.retained.records[index];
+        if record.built_cached != cached {
+            return None;
+        }
         let changed = if cached {
             cx.notified_dependencies_changed(&record.dependencies)
         } else {
@@ -897,6 +906,7 @@ impl Window {
                 layout_keys: record.layout_keys.clone(),
                 layout: record.layout.clone(),
                 rebuild: record.rebuild.clone(),
+                built_cached: record.built_cached,
             });
         }
         anchor
@@ -1016,6 +1026,7 @@ impl Window {
                 layout_keys: Rc::new([]),
                 layout: None,
                 rebuild: None,
+                built_cached: false,
             });
             retained.open.push(index);
             index
@@ -1539,6 +1550,7 @@ fn reuse_deferred_prepaint(
             layout_keys: record.layout_keys.clone(),
             layout: record.layout.clone(),
             rebuild: record.rebuild.clone(),
+            built_cached: record.built_cached,
         });
     }
 }
@@ -2018,8 +2030,9 @@ impl<V: View> ViewElement<V> {
                         cx,
                     );
                     if let Some(index) = record {
-                        window.next_frame.retained.records[index].render_dependencies =
-                            Some(render);
+                        let record = &mut window.next_frame.retained.records[index];
+                        record.render_dependencies = Some(render);
+                        record.built_cached = true;
                     }
                     ViewPrepaint::Built { element, record }
                 }

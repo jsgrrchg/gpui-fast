@@ -148,6 +148,11 @@ either. A notified cached view is
 built again on its own, at the layout node it kept, inside the views around
 it drawn from the last frame, as any nested view is.
 
+A view may be drawn cached in one frame and not in the next. It is then built
+again, once, and the views in it are still reused: where a cached view lays its
+content out in its prepaint, another does so with its parent's layout, and what
+it drew one way does not keep the nodes for the other.
+
 ### Layout nodes
 
 Upstream clears the whole Taffy tree at the end of every frame. gpui-fast keeps

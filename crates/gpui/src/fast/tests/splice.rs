@@ -4,8 +4,8 @@
 use crate::fast::splice::kept_keys;
 use crate::prelude::FluentBuilder as _;
 use crate::{
-    AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, TestAppContext, Window, div, px,
+    AnyView, AppContext as _, Context, ElementId, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, StyleRefinement, Styled as _, TestAppContext, Window, div, px,
 };
 use gpui_util::collections::FxHashSet;
 use rand::{Rng as _, SeedableRng as _, rngs::StdRng};
@@ -1972,5 +1972,93 @@ mod around_cached_parts {
                 "the reader shows the moved offset (cached: {cached})"
             );
         }
+    }
+}
+
+struct Shelf {
+    side: Entity<Side>,
+    cached: bool,
+}
+
+impl Render for Shelf {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let side = AnyView::from(self.side.clone());
+        div().size_full().map(|this| {
+            if self.cached {
+                this.child(side.cached(StyleRefinement::default().size_full()))
+            } else {
+                this.child(side)
+            }
+        })
+    }
+}
+
+struct Side {
+    section: Entity<Section>,
+}
+
+impl Render for Side {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.section.clone())
+    }
+}
+
+struct Section {
+    inner: Entity<Inner>,
+    renders: usize,
+}
+
+impl Render for Section {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        div().size(px(50.)).child(self.inner.clone())
+    }
+}
+
+/// A view laid out by its content in one frame and drawn as a cached view in
+/// the next keeps the nodes the views in it were laid out at. Drawn from what
+/// it drew as the other, it kept none of them, and Taffy panicked as one of
+/// those views was notified and the one around it was drawn from last frame.
+#[test]
+fn a_view_cached_since_it_was_last_drawn_keeps_the_nodes_of_the_views_in_it() {
+    let mut cx = TestAppContext::single();
+    let window = cx.add_window(|_, cx| {
+        let inner = cx.new(|_| Inner { leaf: true });
+        let section = cx.new(|_| Section { inner, renders: 0 });
+        let side = cx.new(|_| Side { section });
+        Shelf {
+            side,
+            cached: false,
+        }
+    });
+    let section = window
+        .update(&mut cx, |shelf, _, cx| shelf.side.read(cx).section.clone())
+        .unwrap();
+    let draw = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+    };
+    // Back and forth, for the nodes to be kept each time and not once.
+    for cached in [true, false, true] {
+        window
+            .update(&mut cx, |shelf, _, cx| {
+                shelf.cached = cached;
+                cx.notify();
+            })
+            .unwrap();
+        draw(&mut cx);
+        // Still, and then what is in it alone changes, at the size it had.
+        window.update(&mut cx, |_, _, cx| cx.notify()).unwrap();
+        draw(&mut cx);
+        let renders = section.read_with(&cx, |section, _| section.renders);
+        section.update(&mut cx, |section, cx| {
+            section.inner.update(cx, |_, cx| cx.notify());
+        });
+        draw(&mut cx);
+        let since = section.read_with(&cx, |section, _| section.renders);
+        assert_eq!(
+            since, renders,
+            "only what changed is built, cached: {cached}"
+        );
     }
 }
